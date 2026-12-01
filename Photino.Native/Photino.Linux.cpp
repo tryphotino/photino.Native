@@ -743,8 +743,10 @@ static gboolean invokeCallback(gpointer data)
 	{
 		std::lock_guard<std::mutex> guard(invokeLockMutex);
 		waitInfo->isCompleted = true;
+		// Notify while holding the lock: waitInfo lives on Invoke's caller's stack, and once
+		// the caller can take the lock and see isCompleted, it returns and that frame is reused.
+		waitInfo->completionNotifier.notify_one();
 	}
-	waitInfo->completionNotifier.notify_one();
 	return false;
 }
 
