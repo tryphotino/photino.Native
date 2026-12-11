@@ -9,19 +9,18 @@ using namespace WinToastLib;
 class WinToastHandler : public IWinToastHandler
 {
 private:
-    Photino* _window;
+    HWND _window;
 
 public:
-    WinToastHandler(Photino* window)
+    explicit WinToastHandler(HWND window)
     {
         this->_window = window;
     }
 
     void toastActivated() const
     {
-        ShowWindow(this->_window->getHwnd(), SW_SHOW);    // Make the window visible if it was hidden
-        ShowWindow(this->_window->getHwnd(), SW_RESTORE); // Next, restore it if it was minimized
-        SetForegroundWindow(this->_window->getHwnd());    // Finally, activate the window
+        ShowWindow(_window, SW_RESTORE);
+        SetForegroundWindow(_window);
     }
 
     void toastActivated(int actionIndex) const

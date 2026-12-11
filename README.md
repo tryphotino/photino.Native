@@ -35,8 +35,17 @@ https://www.nuget.org/packages/Photino.Native/
 ## Building
 The GitHub repository includes .yml files for automated CI/CD builds, packaging and deployments via Azure DevOps Pipelines. Please refer to these files for the latest information on dependencies and build commands.
 
-* Windows - Open the solution in Visual Studio 2019 or later with the **Desktop development with C++** workload installed. The **Linux development with C++** workload is recommended, but not required. You *must* build in x64 configuration (*not* AnyCPU which is the default). You *must* install either the [WebView2 runtime]( https://go.microsoft.com/fwlink/p/?LinkId=2124703 ) or the [Edge Dev Channel]( https://www.microsoftedgeinsider.com/en-us/download ). Beta and Canary should work as well, but that hasn't been verified. Just having Edge Chromium installed will not work. The project will build, but will not work properly in a development environment.
-  
-* Linux - (Tested with Ubuntu 18.04 and 20.04) Install dependencies: `sudo apt-get update && sudo apt-get install libgtk-3-dev libwebkit2gtk-4.0-dev libnotify-dev`. To compile, run `gcc -std=c++11 -shared -DOS_LINUX Exports.cpp Photino.Linux.cpp -o x64/$(buildConfiguration)/Photino.Native.so 'pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.0 libnotify' -fPIC`
+* **Windows** — Build `Photino.Native.sln` with Visual Studio 2022, the v143 Desktop development with C++ toolset, and the x64 or ARM64 configuration. The desktop test needs the WebView2 Runtime.
+* **Linux** — From the repository root, run `make linux-x64` on x86-64 Ubuntu or `make linux-arm64` on ARM64 Ubuntu. These targets install the GTK 3, WebKitGTK 4.1 and libnotify development libraries. With dependencies already installed, use `make build-photino-linux-x64` or `make build-photino-linux-arm64`.
+* **macOS** — Install the Xcode command line tools and run `make mac-universal` from the repository root. The universal library is written to `lib/x64/Photino.Native.dylib`.
 
-* Mac - Install Xcode. To compile, run `gcc -shared -lstdc++ -DOS_MAC -framework Cocoa -framework WebKit Photino.Mac.mm Exports.cpp Photino.Mac.AppDelegate.mm Photino.Mac.UiDelegate.mm Photino.Mac.UrlSchemeHandler.mm -o x64/$(buildConfiguration)/Photino.Native.dylib`.
+### Desktop smoke test
+
+Check out `photino.NET` alongside this repository and install the .NET 8 SDK. After building the native library, run the following on an x64 desktop. For ARM64, change the platform and output directory to `ARM64`.
+
+```sh
+dotnet build Photino.Test/Photino.Test.csproj -c Release -p:Platform=x64
+dotnet Photino.Test/bin/x64/Release/net8.0/Photino.Test.dll --smoke-test
+```
+
+The test opens a window, serves a page through a custom scheme handler, checks a Unicode message round trip, and closes automatically. Linux needs a display or Xvfb.

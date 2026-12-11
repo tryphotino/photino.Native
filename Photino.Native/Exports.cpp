@@ -7,12 +7,34 @@
 #define EXPORTED
 #endif
 
+static thread_local const char* messageSource;
+
+void DeliverWebMessage(WebMessageReceivedCallback callback, AutoString message, const char* source)
+{
+	struct RestoreSource {
+		const char* previous;
+		~RestoreSource() { messageSource = previous; }
+	} restore{messageSource};
+	messageSource = source;
+	callback(message);
+}
+
 extern "C"
 {
+	EXPORTED const char* Photino_GetCurrentWebMessageSource_v1()
+	{
+		return messageSource;
+	}
+
 #ifdef _WIN32
 	EXPORTED void Photino_register_win32(HINSTANCE hInstance)
 	{
 		Photino::Register(hInstance);
+	}
+
+	EXPORTED HRESULT Photino_GetStartupResult_win32_v1(Photino* instance)
+	{
+		return instance->StartupResult();
 	}
 
 	EXPORTED HWND Photino_getHwnd_win32(Photino* instance)
@@ -38,7 +60,20 @@ extern "C"
 
 	EXPORTED Photino* Photino_ctor(PhotinoInitParams* initParams)
 	{
-		return new Photino(initParams);
+		if (!initParams || initParams->Size != sizeof(PhotinoInitParams))
+			return nullptr;
+		if (!initParams->StartUrl && !initParams->StartString)
+			return nullptr;
+		auto instance = new Photino(initParams);
+#ifdef _WIN32
+		if (FAILED(instance->StartupResult())) {
+			auto error = instance->StartupResult();
+			delete instance;
+			SetLastError(static_cast<DWORD>(error));
+			return nullptr;
+		}
+#endif
+		return instance;
 	}
 
 	EXPORTED void Photino_dtor(Photino* instance)
@@ -279,10 +314,36 @@ extern "C"
 
 
 	//Dialog
+	// Release strings and arrays using the same allocator as the platform dialog.
+	EXPORTED void Photino_FreeDialogString(AutoString value)
+	{
+#ifdef _WIN32
+		delete[] value;
+#elif __linux__
+		g_free(value);
+#else
+		free(value);
+#endif
+	}
+
+	EXPORTED void Photino_FreeDialogResults(AutoString* values, int count)
+	{
+		if (!values) return;
+		for (int i = 0; i < count; ++i)
+			Photino_FreeDialogString(values[i]);
+#ifdef __APPLE__
+		free(values);
+#else
+		delete[] values;
+#endif
+	}
+
 	EXPORTED AutoString* Photino_ShowOpenFile(Photino* inst, AutoString title, AutoString defaultPath, bool multiSelect, AutoString* filters, int filterCount, int* resultCount) {
+		*resultCount = 0;
 		return inst->GetDialog()->ShowOpenFile(title, defaultPath, multiSelect, filters, filterCount, resultCount);
 	}
 	EXPORTED AutoString* Photino_ShowOpenFolder(Photino* inst, AutoString title, AutoString defaultPath, bool multiSelect, int* resultCount) {
+		*resultCount = 0;
 		return inst->GetDialog()->ShowOpenFolder(title, defaultPath, multiSelect, resultCount);
 	}
 	EXPORTED AutoString Photino_ShowSaveFile(Photino* inst, AutoString title, AutoString defaultPath, AutoString* filters, int filterCount) {

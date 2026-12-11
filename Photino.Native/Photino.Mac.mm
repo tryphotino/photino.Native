@@ -104,39 +104,17 @@ void Photino::Register()
 
 Photino::Photino(PhotinoInitParams* initParams)
 {
-	_windowTitle = new char[256];
-	if (initParams->Title != NULL)
-		strcpy(_windowTitle, initParams->Title);
-	else
-		_windowTitle[0] = 0;
-
-	_startUrl = NULL;
-	if (initParams->StartUrl != NULL)
-	{
-		_startUrl = new char[2048];
-		if (_startUrl == NULL) exit(0);
-		strcpy(_startUrl, initParams->StartUrl);
-	}
-
-	_startString = NULL;
-	if (initParams->StartString != NULL)
-	{
-		_startString = new char[strlen(initParams->StartString) + 1];
-		if (_startString == NULL) exit(0);
-		strcpy(_startString, initParams->StartString);
-	}
-
-	_temporaryFilesPath = NULL;
-	if (initParams->TemporaryFilesPath != NULL)
-	{
-		_temporaryFilesPath = new char[256];
-		if (_temporaryFilesPath == NULL) exit(0);
-		strcpy(_temporaryFilesPath, initParams->TemporaryFilesPath);
-	}
+	_windowTitle = initParams->Title ? initParams->Title : "";
+	_startUrl = initParams->StartUrl ? initParams->StartUrl : "";
+	_startString = initParams->StartString ? initParams->StartString : "";
 
     _ignoreCertificateErrorsEnabled = initParams->IgnoreCertificateErrorsEnabled;
 	_contextMenuEnabled = true; //not configurable on mac //initParams->ContextMenuEnabled;
-	// _zoom = initParams->Zoom;
+	_devToolsEnabled = initParams->DevToolsEnabled;
+    _fileSystemAccessEnabled = initParams->FileSystemAccessEnabled;
+    _webSecurityEnabled = initParams->WebSecurityEnabled;
+    _javascriptClipboardAccessEnabled = initParams->JavascriptClipboardAccessEnabled;
+    _mediaStreamEnabled = initParams->MediaStreamEnabled;
     _grantBrowserPermissions = initParams->GrantBrowserPermissions;
 
 	//these handlers are ALWAYS hooked up
@@ -156,11 +134,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	for (int i = 0; i < 16; ++i)
 	{
 		if (initParams->CustomSchemeNames[i] != NULL)
-		{
-			char* name = new char[50];
-			strcpy(name, initParams->CustomSchemeNames[i]);
-			_customSchemeNames.push_back(name);
-		}
+			AddCustomSchemeName(initParams->CustomSchemeNames[i]);
 	}
 
 	_parent = initParams->ParentInstance;
@@ -221,7 +195,7 @@ Photino::Photino(PhotinoInitParams* initParams)
     _window.delegate = windowDelegate;
     
     // Set Window options
-    SetTitle(_windowTitle);
+    [_window setTitle:[NSString stringWithUTF8String:_windowTitle.c_str()]];
     if (initParams->WindowIconFile != NULL && initParams->WindowIconFile[0] != '\0')
 		Photino::SetIconFile(initParams->WindowIconFile);
 
@@ -249,7 +223,7 @@ Photino::Photino(PhotinoInitParams* initParams)
     // Add Custom URL Schemes to WebView Configuration
     for (auto & scheme : _customSchemeNames)
     {
-        AddCustomScheme(scheme, _customSchemeCallback);
+        AddCustomScheme(scheme.data(), _customSchemeCallback);
     }
 
     // Create WebView
@@ -257,6 +231,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 
     // Set initialized WebKit (Configuration) options
     SetUserAgent(initParams->UserAgent);
+    SetZoom(initParams->Zoom);
     
     SetPreference(@"developerExtrasEnabled", initParams->DevToolsEnabled ? @YES : @NO);
     SetPreference(@"allowFileAccessFromFileURLs", initParams->FileSystemAccessEnabled ? @YES : @NO);
@@ -302,7 +277,7 @@ Photino::Photino(PhotinoInitParams* initParams)
             }
             else if (value.is_string())
             {
-                NSString *preferenceValue = [[NSString alloc] initWithUTF8String: (char*)value.get<std::string>().c_str()];
+                NSString *preferenceValue = [NSString stringWithUTF8String: (char*)value.get<std::string>().c_str()];
                 SetPreference(preferenceKey, preferenceValue);
             }
         }
@@ -316,15 +291,12 @@ Photino::Photino(PhotinoInitParams* initParams)
 
 Photino::~Photino()
 {
-	if (_startUrl != NULL) delete[]_startUrl;
-	if (_startString != NULL) delete[]_startString;
-	if (_temporaryFilesPath != NULL) delete[]_temporaryFilesPath;
-	if (_windowTitle != NULL) delete[]_windowTitle;
+	delete _dialog;
 
     [_webviewConfiguration release];
     [_webview release];
     [_window performClose: _window];
-    [NSApp release];
+
 }
 
 void Photino::Center()
@@ -349,7 +321,7 @@ void Photino::Close()
     if (_chromeless)
     {
         // Can't use performClose because frame has no title area and close button
-        [_window close];
+        if (!InvokeClose()) [_window close];
     }
     else
     {
@@ -382,7 +354,7 @@ void Photino::GetGrantBrowserPermissions(bool* enabled)
 
 AutoString Photino::GetUserAgent()
 {
-    return _userAgent;
+    return _userAgent.empty() ? nullptr : _userAgent.data();
 }
 
 //! Always enabled on macOS. This is always true.
@@ -425,7 +397,7 @@ void Photino::GetFullScreen(bool* fullScreen)
 
 void Photino::GetMaximized(bool* isMaximized)
 {
-    *isMaximized = (([_window styleMask] & NSWindowStyleMaskFullScreen) == NSWindowStyleMaskFullScreen);
+    *isMaximized = NSEqualRects([_window frame], [[_window screen] visibleFrame]);
 }
 
 void Photino::GetMinimized(bool* isMinimized)
@@ -436,15 +408,10 @@ void Photino::GetMinimized(bool* isMinimized)
 void Photino::GetPosition(int* x, int* y)
 {
     NSRect frame = [_window frame];
-
-    std::vector<Monitor*> monitors = GetMonitors();
-    Monitor monitor = *monitors[0];
-
-    int height = (int)roundf(frame.size.height);
-
-    *x = (int)roundf(frame.origin.x);
-    *y = (int)(monitor.monitor.height - ((int)roundf(frame.origin.y) + height)); // Assuming window is on monitor 0
- }
+    CGFloat primaryTop = NSMaxY([[[NSScreen screens] firstObject] frame]);
+    *x = (int)round(NSMinX(frame));
+    *y = (int)round(primaryTop - NSMaxY(frame));
+}
 
 void Photino::GetResizable(bool* resizable)
 {
@@ -471,7 +438,7 @@ void Photino::GetSize(int* width, int* height)
 
 AutoString Photino::GetTitle()
 {
-    return _windowTitle;
+    return _windowTitle.data();
 }
 
 void Photino::GetTopmost(bool* topmost)
@@ -538,8 +505,8 @@ void Photino::SendWebMessage(AutoString message)
 
 void Photino::SetUserAgent(AutoString userAgent)
 {
-    _userAgent = userAgent;
-    [_webview setCustomUserAgent: [NSString stringWithUTF8String: userAgent]];
+    _userAgent = userAgent ? userAgent : "";
+    [_webview setCustomUserAgent: userAgent ? [NSString stringWithUTF8String:userAgent] : nil];
 }
 
 // Set preferences with a string key and a value of any type
@@ -611,7 +578,7 @@ void Photino::SetContextMenuEnabled(bool enabled)
 void Photino::SetIconFile(AutoString filename)
 {
 	NSString* path = [NSString stringWithUTF8String: filename];
-    NSImage* icon = [[NSImage alloc] initWithContentsOfFile: path];
+    NSImage* icon = [[[NSImage alloc] initWithContentsOfFile: path] autorelease];
     if (icon != nil)
         [[_window standardWindowButton: NSWindowDocumentIconButton] setImage:icon];
 }
@@ -640,6 +607,7 @@ void Photino::SetMaximized(bool maximized)
     if (maximized)
     {
         NSRect window = [_window frame];
+        if (NSEqualRects(window, [[_window screen] visibleFrame])) return;
         _preMaximizedWidth = window.size.width;
         _preMaximizedHeight = window.size.height;
         _preMaximizedXPosition = window.origin.x;
@@ -661,24 +629,8 @@ void Photino::SetMaximized(bool maximized)
 
 void Photino::SetPosition(int x, int y)
 {
-    // Currently assuming window is on monitor 0
-    
-    // Todo: Determine the monitor the window is on.
-    // To determine the current monitor, check the window's position
-    // and compare it to the width/height of the monitors. If the position
-    // is larger than the dimensions of the first monitor, then use the
-    // second / third montior.
-    std::vector<Monitor*> monitors = GetMonitors();
-    Monitor monitor = *monitors[0];
-    
-    NSRect frame = [_window frame];
-    int height = (int)roundf(frame.size.height);
-    
-    CGFloat left = (CGFloat)x;
-    CGFloat top = (CGFloat)(monitor.monitor.height - (y + height));
-
-    CGPoint position = CGPointMake(left, top);
-    [_window setFrameOrigin: position];
+    CGFloat primaryTop = NSMaxY([[[NSScreen screens] firstObject] frame]);
+    [_window setFrameTopLeftPoint:NSMakePoint(x, primaryTop - y)];
 }
 
 void Photino::SetResizable(bool resizable)
@@ -746,8 +698,8 @@ void Photino::SetMaxSize(int width, int height)
 
 void Photino::SetTitle(AutoString title)
 {
-    strcpy(_windowTitle, title);
-    [_window setTitle: [NSString stringWithUTF8String:title]];
+    _windowTitle = title ? title : "";
+    [_window setTitle: [NSString stringWithUTF8String:_windowTitle.c_str()]];
 }
 
 void Photino::SetTopmost(bool topmost)
@@ -772,9 +724,9 @@ void EnsureInvoke(dispatch_block_t block)
 
 void Photino::ShowNotification(AutoString title, AutoString body)
 {
-    UNMutableNotificationContent *objNotificationContent = [[UNMutableNotificationContent alloc] init];
-    objNotificationContent.title = [[NSString stringWithUTF8String:title] autorelease];
-    objNotificationContent.body = [[NSString stringWithUTF8String:body] autorelease];
+    UNMutableNotificationContent *objNotificationContent = [[[UNMutableNotificationContent alloc] init] autorelease];
+    objNotificationContent.title = [NSString stringWithUTF8String:title];
+    objNotificationContent.body = [NSString stringWithUTF8String:body];
     objNotificationContent.sound = [UNNotificationSound defaultSound];
     UNTimeIntervalNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:0.3 repeats:NO];
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:@"three" content:objNotificationContent trigger:trigger];
@@ -792,65 +744,34 @@ void Photino::GetAllMonitors(GetAllMonitorsCallback callback)
 {
     if (callback)
     {
+        CGFloat primaryTop = NSMaxY([[[NSScreen screens] firstObject] frame]);
         for (NSScreen* screen in [NSScreen screens])
         {
             Monitor props = {};
 
             NSRect frame = [screen frame];
             props.monitor.x = (int)roundf(frame.origin.x);
-            props.monitor.y = (int)roundf(frame.origin.y);
+            props.monitor.y = (int)round(primaryTop - NSMaxY(frame));
             props.monitor.width = (int)roundf(frame.size.width);
             props.monitor.height = (int)roundf(frame.size.height);
 
             NSRect vframe = [screen visibleFrame];
             props.work.x = (int)roundf(vframe.origin.x);
-            props.work.y = (int)roundf(vframe.origin.y);
+            props.work.y = (int)round(primaryTop - NSMaxY(vframe));
             props.work.width = (int)roundf(vframe.size.width);
             props.work.height = (int)roundf(vframe.size.height);
 
             // CGFloat scaleFactor = [screen backingScaleFactor];
             props.scale = [screen backingScaleFactor];
 
-            callback(&props);
+            if (!callback(&props)) break;
         }
     }
 }
 
-std::vector<Monitor *> Photino::GetMonitors()
-{
-    std::vector<Monitor *> monitors;
-
-    for (NSScreen *screen : [NSScreen screens])
-    {
-        NSRect monitorFrame = [screen frame];
-        Monitor::MonitorRect monitorArea;
-        monitorArea.x = (int)roundf(monitorFrame.origin.x);
-        monitorArea.y = (int)roundf(monitorFrame.origin.y);
-        monitorArea.width = (int)roundf(monitorFrame.size.width);
-        monitorArea.height = (int)roundf(monitorFrame.size.height);
-
-        NSRect workFrame = [screen visibleFrame];
-        Monitor::MonitorRect workArea;
-        workArea.x = (int)roundf(workFrame.origin.x);
-        workArea.y = (int)roundf(workFrame.origin.y);
-        workArea.width = (int)roundf(workFrame.size.width);
-        workArea.height = (int)roundf(workFrame.size.height);
-
-        CGFloat scaleFactor = [screen backingScaleFactor];
-
-        Monitor *monitor = new Monitor();
-        monitor->monitor = monitorArea;
-        monitor->work = workArea;
-        monitor->scale = scaleFactor;
-
-        monitors.push_back(monitor);
-    }
-
-    return monitors;
-}
-
 void Photino::Invoke(ACTION callback)
 {
+    if ([NSThread isMainThread]) { callback(); return; }
     dispatch_sync(dispatch_get_main_queue(), ^(void){
         callback();
     });
@@ -919,10 +840,10 @@ void Photino::AttachWebView()
     _webview.UIDelegate = uiDelegate;
     _webview.navigationDelegate = navDelegate;
 
-    if (_startUrl != NULL)
-        NavigateToUrl(_startUrl);
-    else if (_startString != NULL)
-        NavigateToString(_startString);
+    if (!_startUrl.empty())
+        NavigateToUrl(_startUrl.data());
+    else if (!_startString.empty())
+        NavigateToString(_startString.data());
     else
     {    
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];

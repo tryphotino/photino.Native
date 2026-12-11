@@ -8,11 +8,10 @@
         completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition disposition, NSURLCredential *credential))completionHandler {
             bool ignoreCertificateErrorsEnabled = false;
             photino->GetIgnoreCertificateErrorsEnabled(&ignoreCertificateErrorsEnabled);
-            if(ignoreCertificateErrorsEnabled)
+            if (ignoreCertificateErrorsEnabled && challenge.protectionSpace.serverTrust != nil
+                && [challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust])
             {
                 SecTrustRef serverTrust = challenge.protectionSpace.serverTrust;
-                CFDataRef exceptions = SecTrustCopyExceptions(serverTrust);
-                CFRelease(exceptions);
                 completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:serverTrust]);
             }
             else

@@ -1,14 +1,17 @@
 #pragma once
+#include <string>
 
 #ifdef _WIN32
 #include <Windows.h>
+#include <memory>
 #include <wil/com.h>
 #include <WebView2.h>
 typedef wchar_t *AutoString;
-class WinToastHandler;
+using NativeString = std::wstring;
 #else
 // AutoString for macOS/Linux
 typedef char *AutoString;
+using NativeString = std::string;
 #endif
 
 #ifdef __APPLE__
@@ -27,7 +30,6 @@ typedef char *AutoString;
 #endif
 
 #include <map>
-#include <string>
 #include <vector>
 
 struct Monitor
@@ -42,6 +44,9 @@ struct Monitor
 
 typedef void (*ACTION)();
 typedef void (*WebMessageReceivedCallback)(AutoString message);
+
+// Valid only during synchronous delivery. Nested message loops restore the previous source.
+void DeliverWebMessage(WebMessageReceivedCallback callback, AutoString message, const char* source);
 typedef void *(*WebResourceRequestedCallback)(AutoString url, int *outNumBytes, AutoString *outContentType);
 typedef int (*GetAllMonitorsCallback)(const Monitor *monitor);
 typedef void (*ResizedCallback)(int width, int height);
@@ -128,17 +133,17 @@ private:
 	ClosingCallback _closingCallback;
 	FocusInCallback _focusInCallback;
 	FocusOutCallback _focusOutCallback;
-	std::vector<AutoString> _customSchemeNames;
+	std::vector<NativeString> _customSchemeNames;
 	WebResourceRequestedCallback _customSchemeCallback;
 
-	AutoString _startUrl;
-	AutoString _startString;
-	AutoString _temporaryFilesPath;
-	AutoString _windowTitle;
-	AutoString _iconFileName;
-	AutoString _userAgent;
-	AutoString _browserControlInitParameters;
-	AutoString _notificationRegistrationId;
+	NativeString _startUrl;
+	NativeString _startString;
+	NativeString _temporaryFilesPath;
+	NativeString _windowTitle;
+	NativeString _iconFileName;
+	NativeString _userAgent;
+	NativeString _browserControlInitParameters;
+	NativeString _notificationRegistrationId;
 
 	bool _transparentEnabled;
 	bool _devToolsEnabled;
@@ -155,12 +160,14 @@ private:
 	int _zoom;
 
 	Photino *_parent;
-	PhotinoDialog *_dialog;
+	PhotinoDialog *_dialog = nullptr;
 	void Show(bool isAlreadyShown);
 #ifdef _WIN32
 	static HINSTANCE _hInstance;
-	HWND _hWnd;
-	WinToastHandler *_toastHandler;
+	HWND _hWnd = nullptr;
+	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
+	uint64_t _documentId = 0;
+	HRESULT _startupResult = S_OK;
 	wil::com_ptr<ICoreWebView2Environment> _webviewEnvironment;
 	wil::com_ptr<ICoreWebView2> _webviewWindow;
 	wil::com_ptr<ICoreWebView2Controller> _webviewController;
@@ -172,21 +179,22 @@ private:
 #elif __linux__
 	// GtkWidget* _window;
 	GtkWidget *_webview;
-	GdkGeometry _hints;
+	GdkGeometry _hints{};
+	GMainLoop* _mainLoop = nullptr;
+	static void HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointer userData);
 	void AddCustomSchemeHandlers();
 	bool _isFullScreen;
 #elif __APPLE__
 	NSWindow *_window;
 	WKWebView *_webview;
 	WKWebViewConfiguration *_webviewConfiguration;
-	std::vector<Monitor *> GetMonitors();
 	
 	bool _chromeless;
 
-	int _preMaximizedWidth;
-	int _preMaximizedHeight;
-	int _preMaximizedXPosition;
-	int _preMaximizedYPosition;
+	int _preMaximizedWidth = 0;
+	int _preMaximizedHeight = 0;
+	int _preMaximizedXPosition = 0;
+	int _preMaximizedYPosition = 0;
 
 	void AttachWebView();
 	void AddCustomScheme(AutoString scheme, WebResourceRequestedCallback requestHandler);
@@ -211,12 +219,15 @@ public:
 	static void Register(HINSTANCE hInstance);
 	static void SetWebView2RuntimePath(AutoString pathToWebView2);
 	HWND getHwnd();
+	void WindowDestroyed();
+	uint64_t DocumentId() const { return _documentId; }
+	HRESULT StartupResult() const { return _startupResult; }
+	void FailStartup(HRESULT error);
 	void RefitContent();
 	void FocusWebView2();
 	void NotifyWebView2WindowMove();
 	void GetNotificationsEnabled(bool* enabled);
-	AutoString ToUTF16String(AutoString source);
-	AutoString ToUTF8String(AutoString source);
+	static std::wstring ToUTF16String(AutoString source);
 	int _minWidth;
 	int _minHeight;
 	int _maxWidth;
@@ -225,10 +236,10 @@ public:
 	void set_webkit_settings();
 	void set_webkit_customsettings(WebKitSettings* settings);
 	GtkWidget *_window;
-	int _lastHeight;
-	int _lastWidth;
-	int _lastTop;
-	int _lastLeft;
+	int _lastHeight = 0;
+	int _lastWidth = 0;
+	int _lastTop = 0;
+	int _lastLeft = 0;
 	int _minWidth;
 	int _minHeight;
 	int _maxWidth;
@@ -295,7 +306,17 @@ public:
 	void WaitForExit();
 
 	// Callbacks
-	void AddCustomSchemeName(AutoString scheme) { _customSchemeNames.push_back((AutoString)scheme); };
+	void AddCustomSchemeName(AutoString scheme)
+	{
+#ifdef _WIN32
+		_customSchemeNames.push_back(ToUTF16String(scheme));
+#else
+		_customSchemeNames.emplace_back(scheme);
+#ifdef __linux__
+		if (_webview) AddCustomSchemeHandlers();
+#endif
+#endif
+	}
 	void GetAllMonitors(GetAllMonitorsCallback callback);
 	void SetClosingCallback(ClosingCallback callback) { _closingCallback = callback; }
 	void SetFocusInCallback(FocusInCallback callback) { _focusInCallback = callback; }

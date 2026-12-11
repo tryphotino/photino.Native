@@ -50,17 +50,12 @@
     </None>
   </ItemGroup>
 
-  <Target Name="CopyNativeLibs" AfterTargets="Build" Condition="$(Platform) == 'x64'" >
-	<Copy SourceFiles="..\Photino.Native\x64\Debug\Photino.Native.dll" DestinationFolder="$(TargetDir)" Condition="$(IsWindows) == 'true'" />
-	<Copy SourceFiles="..\Photino.Native\x64\Debug\WebView2Loader.dll" DestinationFolder="$(TargetDir)" Condition="$(IsWindows) == 'true'" />
-    <Copy SourceFiles="../lib/x64/Photino.Native.dylib" DestinationFolder="$(TargetDir)" Condition="$(IsOSX) == 'true'" />
-    <Copy SourceFiles="../lib/x64/Photino.Native.so" DestinationFolder="$(TargetDir)" Condition="$(IsLinux) == 'true'" />
+  <Target Name="CopyNativeLibs" AfterTargets="Build" Condition="'$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
+    <ItemGroup>
+      <NativeLibrary Include="../Photino.Native/$(Platform)/$(Configuration)/Photino.Native.dll;../Photino.Native/$(Platform)/$(Configuration)/WebView2Loader.dll" Condition="'$(IsWindows)' == 'true'" />
+      <NativeLibrary Include="../lib/x64/Photino.Native.dylib" Condition="'$(IsOSX)' == 'true'" />
+      <NativeLibrary Include="../lib/$(Platform.ToLowerInvariant())/Photino.Native.so" Condition="'$(IsLinux)' == 'true'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(NativeLibrary)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
   </Target>
-
-	<Target Name="CopyNativeLibs" AfterTargets="Build" Condition="$(Platform) == 'ARM64'">
-		<Copy SourceFiles="..\Photino.Native\ARM64\Debug\Photino.Native.dll" DestinationFolder="$(TargetDir)" Condition="$(IsWindows) == 'true'" />
-		<Copy SourceFiles="..\Photino.Native\ARM64\Debug\WebView2Loader.dll" DestinationFolder="$(TargetDir)" Condition="$(IsWindows) == 'true'" />
-		<Copy SourceFiles="../lib/ARM64/Photino.Native.dylib" DestinationFolder="$(TargetDir)" Condition="$(IsOSX) == 'true'" />
-		<Copy SourceFiles="../lib/ARM64/Photino.Native.so" DestinationFolder="$(TargetDir)" Condition="$(IsLinux) == 'true'" />
-	</Target>
 </Project>

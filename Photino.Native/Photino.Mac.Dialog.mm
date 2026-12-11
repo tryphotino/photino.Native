@@ -15,6 +15,7 @@ NSString* warningBase64 = @"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNS
 NSImage* getIcon(NSString* base64) {
   NSData *imageData = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
   NSImage *image = [[NSImage alloc] initWithData:imageData];
+  [imageData release];
   return image;
 }
 
@@ -26,6 +27,10 @@ PhotinoDialog::PhotinoDialog() {
 }
 
 PhotinoDialog::~PhotinoDialog() {
+  [_errorIcon release];
+  [_infoIcon release];
+  [_questionIcon release];
+  [_warningIcon release];
 }
 
 AutoString* PhotinoDialog::ShowOpenFile(AutoString title, AutoString defaultPath, bool multiSelect, AutoString* filters, int filterCount, int* resultCount) {
@@ -118,7 +123,7 @@ AutoString PhotinoDialog::ShowSaveFile(AutoString title, AutoString defaultPath,
 }
 
 DialogResult PhotinoDialog::ShowMessage(AutoString title, AutoString text, DialogButtons buttons, DialogIcon icon) {
-  NSAlert* alert = [[NSAlert alloc] init];
+  NSAlert* alert = [[[NSAlert alloc] init] autorelease];
   [alert setMessageText:[NSString stringWithUTF8String:title]];
   [alert setInformativeText:[NSString stringWithUTF8String:text]];
   

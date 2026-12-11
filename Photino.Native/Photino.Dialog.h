@@ -61,6 +61,7 @@ protected:
 	NSImage *_warningIcon;
 #elif _WIN32
 	Photino *_window;
+	bool _comInitialized;
 #endif
 };
 

@@ -30,9 +30,9 @@
     photino->InvokeRestored();
 }
 
-- (void)windowWillClose: (NSWindow *)sender
+- (BOOL)windowShouldClose:(NSWindow *)sender
 {
-    photino->InvokeClose();
+    return !photino->InvokeClose();
 }
 @end
 

@@ -6,7 +6,7 @@ trigger:
 
 variables:
     major: 4
-    minor: 0
+    minor: 1
     patch: $[counter(variables['minor'], 0)] #this will reset when we bump minor
     buildConfiguration: "Release"
 
@@ -65,7 +65,7 @@ jobs:
             inputs:
                 solution: './Photino.Native/Photino.Native.vcxproj'
                 platform: 'ARM64'
-                msbuildArchitecture: 'ARM64'
+                msbuildArchitecture: 'x64'
                 configuration: '$(buildConfiguration)'
 
           - task: PublishPipelineArtifact@1
@@ -93,26 +93,6 @@ jobs:
             inputs:
                 targetPath: "./Photino.Native/x64/$(buildConfiguration)"
                 artifactName: LinuxIntelArtifact
-
-    #- job: 'Build_Linux_Arm64'
-    #  pool:
-    #    vmImage: 'ubuntu-latest'
-
-    #  steps:
-    #  - task: CmdLine@2
-    #    displayName: 'Build Linux (ARM64) native assets'
-    #    inputs:
-    #      workingDirectory: '.'
-    #      script: |
-    #        mkdir -p ./Photino.Native/arm64/$(buildConfiguration)
-    #        make linux-dev
-    #        mv ./lib/dev/Photino.Native.so ./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.so
-
-    #  - task: PublishPipelineArtifact@1
-    #    displayName: 'Publish Linux (ARM64) libraries to artifacts'
-    #    inputs:
-    #      targetPath: './Photino.Native/arm64/$(buildConfiguration)'
-    #      artifactName: LinuxArm64Artifact
 
     - job: "Build_Mac_Universal"
       pool:
@@ -142,18 +122,26 @@ jobs:
                 targetPath: "./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.dylib"
                 artifactName: MacOsArm64Artifact
 
-    - job: "Copy_Manual_Arm64_Releases"
+    - job: "Build_Linux_Arm64"
       pool:
           vmImage: "ubuntu-24.04"
 
       steps:
           - task: CmdLine@2
-            displayName: "Copy ARM64 native assets"
+            displayName: "Build Linux ARM64 native assets"
             inputs:
                 workingDirectory: "."
                 script: |
                     mkdir -p ./Photino.Native/arm64/$(buildConfiguration)
-                    mv ./manual-arm-release/linux-arm64/Photino.Native.so ./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.so
+                    set -eu
+                    sudo apt-get update -qq
+                    sudo apt-get install -y qemu-user-static
+                    sudo systemctl restart systemd-binfmt
+                    docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src ubuntu:24.04 sh -ec '
+                      apt-get update -qq
+                      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libnotify-dev
+                      make build-photino-linux-arm64'
+                    cp lib/arm64/Photino.Native.so ./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.so
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish Linux (ARM64) libraries to artifacts"
@@ -168,9 +156,8 @@ jobs:
           - "Build_Win_x64"
           - 'Build_Win_Arm64'
           - "Build_Linux_x64"
-          #- 'Build_Linux_Arm64'
           - "Build_Mac_Universal"
-          - "Copy_Manual_Arm64_Releases"
+          - "Build_Linux_Arm64"
 
       pool:
           vmImage: "windows-latest"

@@ -5,8 +5,18 @@
 - (void)userContentController:(WKUserContentController *)userContentController
         didReceiveScriptMessage:(WKScriptMessage *)message
 {
+    if (![message.body isKindOfClass:[NSString class]]) return;
     char *messageUtf8 = (char *)[message.body UTF8String];
-    webMessageReceivedCallback(messageUtf8);
+    WKFrameInfo *frame = message.frameInfo;
+    WKSecurityOrigin *origin = frame.securityOrigin;
+    NSURLComponents *source = nil;
+    if (frame.isMainFrame && origin.protocol.length && origin.host.length) {
+        source = [[[NSURLComponents alloc] init] autorelease];
+        source.scheme = origin.protocol;
+        source.host = origin.host;
+        if (origin.port > 0) source.port = @(origin.port);
+    }
+    DeliverWebMessage(webMessageReceivedCallback, messageUtf8, source.string.UTF8String);
 }
 
 - (void)webView:(WKWebView *)webView
@@ -60,8 +70,9 @@
     [alert addButtonWithTitle:@"Cancel"];
     
     NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 200, 24)];
-    [input setStringValue:defaultText];
+    [input setStringValue:defaultText ?: @""];
     [alert setAccessoryView:input];
+    [input release];
     
     [alert beginSheetModalForWindow:window completionHandler:^void (NSModalResponse response) {
         [input validateEditing];
