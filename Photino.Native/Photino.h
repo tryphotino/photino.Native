@@ -183,10 +183,10 @@ private:
 	
 	bool _chromeless;
 
-	int _preMaximizedWidth;
-	int _preMaximizedHeight;
-	int _preMaximizedXPosition;
-	int _preMaximizedYPosition;
+	int _preMaximizedWidth = 0;
+	int _preMaximizedHeight = 0;
+	int _preMaximizedXPosition = 0;
+	int _preMaximizedYPosition = 0;
 
 	void AttachWebView();
 	void AddCustomScheme(AutoString scheme, WebResourceRequestedCallback requestHandler);
