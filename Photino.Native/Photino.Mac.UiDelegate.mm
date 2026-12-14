@@ -1,12 +1,8 @@
 #ifdef __APPLE__
 #import "Photino.Mac.UiDelegate.h"
 
-@implementation UiDelegate : NSObject
-- (void)userContentController:(WKUserContentController *)userContentController
-        didReceiveScriptMessage:(WKScriptMessage *)message
+static NSString *MessageOrigin(WKScriptMessage *message)
 {
-    if (![message.body isKindOfClass:[NSString class]]) return;
-    char *messageUtf8 = (char *)[message.body UTF8String];
     WKFrameInfo *frame = message.frameInfo;
     WKSecurityOrigin *origin = frame.securityOrigin;
     NSURLComponents *source = nil;
@@ -16,7 +12,28 @@
         source.host = origin.host;
         if (origin.port > 0) source.port = @(origin.port);
     }
-    DeliverWebMessage(webMessageReceivedCallback, messageUtf8, source.string.UTF8String);
+    return source.string;
+}
+
+@implementation UiDelegate : NSObject
+- (void)userContentController:(WKUserContentController *)userContentController
+        didReceiveScriptMessage:(WKScriptMessage *)message
+{
+    if (![message.body isKindOfClass:[NSString class]]) return;
+    char *messageUtf8 = (char *)[message.body UTF8String];
+    DeliverWebMessage(webMessageReceivedCallback, messageUtf8, MessageOrigin(message).UTF8String);
+}
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply
+{
+    if (![message.body isKindOfClass:[NSString class]]) {
+        reply(nil, @"Invalid call");
+        return;
+    }
+    auto result = photino->CallWebObject(MessageOrigin(message).UTF8String, [message.body UTF8String]);
+    reply([NSString stringWithUTF8String:result.c_str()], nil);
 }
 
 - (void)webView:(WKWebView *)webView

@@ -849,6 +849,10 @@ void Photino::AttachWebView()
         addScriptMessageHandler: uiDelegate
         name:@"photinointerop"];
 
+    if (@available(macOS 11.0, *)) {
+        [userContentController addScriptMessageHandlerWithReply:uiDelegate
+            contentWorld:WKContentWorld.pageWorld name:@"photinoObjectCall"];
+    }
     _webview.UIDelegate = uiDelegate;
     _webview.navigationDelegate = navDelegate;
 

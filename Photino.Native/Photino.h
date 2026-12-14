@@ -43,6 +43,7 @@ struct Monitor
 };
 
 typedef void (*ACTION)();
+typedef char* (*WebObjectCallback)(const char* source, const char* request);
 typedef void (*WebMessageReceivedCallback)(AutoString message);
 
 // Valid only during synchronous delivery. Nested message loops restore the previous source.
@@ -126,6 +127,7 @@ class Photino
 {
 private:
 	WebMessageReceivedCallback _webMessageReceivedCallback;
+	WebObjectCallback _webObjectCallback = nullptr;
 	MovedCallback _movedCallback;
 	ResizedCallback _resizedCallback;
 	MaximizedCallback _maximizedCallback;
@@ -172,6 +174,7 @@ private:
 	wil::com_ptr<ICoreWebView2Environment> _webviewEnvironment;
 	wil::com_ptr<ICoreWebView2> _webviewWindow;
 	wil::com_ptr<ICoreWebView2Controller> _webviewController;
+	HRESULT HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args, const char* source);
 	bool EnsureWebViewIsInstalled();
 	bool InstallWebView2();
 	void AttachWebView();
@@ -214,6 +217,8 @@ private:
 #endif
 
 public:
+	void SetWebObjectHandler(WebObjectCallback handler) { _webObjectCallback = handler; }
+	std::string CallWebObject(const char* source, const char* request);
 	bool _contextMenuEnabled;
 	bool _zoomEnabled;
 

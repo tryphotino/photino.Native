@@ -676,6 +676,30 @@ void HandleWebMessage(WebKitUserContentManager *contentManager, WebKitJavascript
 
 // Only our isolated-world script can post to this channel. The browser supplies
 // the isolated document origin independently of the page-supplied payload.
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+static gboolean HandleObjectCall(WebKitUserContentManager*, JSCValue* value, WebKitScriptMessageReply* reply, gpointer data)
+{
+	if (!jsc_value_is_array(value)) return FALSE;
+	auto source = jsc_value_object_get_property_at_index(value, 0);
+	auto body = jsc_value_object_get_property_at_index(value, 1);
+	if (jsc_value_is_string(source) && jsc_value_is_string(body)) {
+		auto origin = jsc_value_to_string(source);
+		auto request = jsc_value_to_string(body);
+		auto result = static_cast<Photino*>(data)->CallWebObject(origin, request);
+		auto response = jsc_value_new_string(jsc_value_get_context(value), result.c_str());
+		webkit_script_message_reply_return_value(reply, response);
+		g_object_unref(response);
+		g_free(origin);
+		g_free(request);
+	} else {
+		webkit_script_message_reply_return_error_message(reply, "Invalid call");
+	}
+	g_object_unref(source);
+	g_object_unref(body);
+	return TRUE;
+}
+#endif
+
 static void HandleMainFrameMessage(WebKitUserContentManager*, WebKitJavascriptResult* result, gpointer data)
 {
 	auto value = webkit_javascript_result_get_js_value(result);
@@ -717,6 +741,9 @@ void Photino::Show(bool isAlreadyShown)
 			"	window.__receiveMessageCallbacks.forEach(function(callback) { callback(message); });"
 			"};"
 			"window.external = {"
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+			"photinoObjectRelay: true,"
+#endif
 			"	sendMessage: function(message) {"
 			"		if (window === window.top) window.dispatchEvent(new CustomEvent('photino-host-message', {detail:message})); else window.webkit.messageHandlers.Photinointerop.postMessage(message);"
 			"	},"
@@ -735,6 +762,23 @@ void Photino::Show(bool isAlreadyShown)
 		g_signal_connect(contentManager, "script-message-received::PhotinoMainFrame",
 			G_CALLBACK(HandleMainFrameMessage), (void*)_webMessageReceivedCallback);
 		webkit_user_content_manager_register_script_message_handler_in_world(contentManager, "PhotinoMainFrame", world);
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+		webkit_user_content_manager_register_script_message_handler_with_reply(contentManager, "photinoObjectCall", world);
+		g_signal_connect(contentManager, "script-message-with-reply-received::photinoObjectCall",
+			G_CALLBACK(HandleObjectCall), this);
+		auto objectRelay = webkit_user_script_new_for_world(
+			R"JS(window.addEventListener("photino-object-call", async e => {
+				if (e.target !== window || typeof e.detail !== "string") return;
+				const {id, body} = JSON.parse(e.detail);
+				if (typeof id !== "string" || typeof body !== "string") return;
+				let result;
+				try { result = await window.webkit.messageHandlers.photinoObjectCall.postMessage([window.origin, body]); }
+				catch { result = JSON.stringify({error:"Call unavailable"}); }
+				window.dispatchEvent(new CustomEvent("photino-object-reply", {detail:JSON.stringify({id, body:result})}));
+			}))JS", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, world, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, objectRelay);
+		webkit_user_script_unref(objectRelay);
+#endif
 		auto relay = webkit_user_script_new_for_world(
 			"window.addEventListener('photino-host-message', e => {"
 			"if (e.target === window && typeof e.detail === 'string') "

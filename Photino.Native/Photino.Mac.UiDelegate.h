@@ -2,7 +2,7 @@
 #pragma once
 #include "Photino.h"
 
-@interface UiDelegate : NSObject <WKUIDelegate, WKScriptMessageHandler> {
+@interface UiDelegate : NSObject <WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply> {
     @public
     NSWindow * window;
     Photino * photino;

@@ -98,6 +98,7 @@ internal static class SmokeTest
         window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
+        VerifyWebObjects(scheme);
         if (OperatingSystem.IsWindows())
         {
             VerifyChildLifetime();
@@ -112,6 +113,64 @@ internal static class SmokeTest
         }
         Console.WriteLine("Photino desktop smoke test passed.");
     }
+    private static void VerifyWebObjects(string scheme)
+    {
+        var trusted = new Uri($"{scheme}://localhost/");
+        var foreign = new Uri($"{scheme}://other.test/");
+        int changes = 0;
+        var window = new PhotinoWindow().SetNotificationsEnabled(false)
+            .RegisterWebObject(trusted, "counter", api =>
+            {
+                api.Method("read", () => changes);
+                api.Method<int, int>("add", amount => changes += amount);
+            });
+        const string page = """
+            <script type="module">
+            import { app } from "./photino-objects.js";
+            try {
+                if (location.hostname === "localhost") {
+                    const values = await Promise.all([app.counter.add(2), app.counter.add(3)]);
+                    if (Math.max(...values) !== 5 || await app.counter.read() !== 5) throw Error("wrong result");
+                    let rejected = false;
+                    try { await app.counter.reset(); } catch { rejected = true; }
+                    if (!rejected) throw Error("unregistered member accepted");
+                    window.external.sendMessage("trusted-ok");
+                } else {
+                    let rejected = false;
+                    try { await app.counter.add(100); } catch { rejected = true; }
+                    window.external.sendMessage(rejected ? "foreign-denied" : "foreign-accepted");
+                }
+            } catch (error) { window.external.sendMessage(String(error)); }
+            </script>
+            """;
+        window.RegisterCustomSchemeHandler(scheme, (object _, string _, string url, out string type) =>
+        {
+            if (new Uri(url).AbsolutePath == "/photino-objects.js")
+            {
+                type = "text/javascript";
+                return File.OpenRead(Path.Combine(AppContext.BaseDirectory, "wwwroot", "photino-objects.js"));
+            }
+            type = "text/html";
+            return new MemoryStream(Encoding.UTF8.GetBytes(page));
+        });
+        bool trustedPassed = false, foreignDenied = false;
+        window.RegisterWebMessageReceivedWithOriginHandler((_, args) =>
+        {
+            if (args.Origin == trusted && args.Message == "trusted-ok")
+            {
+                trustedPassed = true;
+                window.Load(foreign);
+                return;
+            }
+            foreignDenied = args.Origin == foreign && args.Message == "foreign-denied";
+            if (!foreignDenied) Console.Error.WriteLine(args.Message);
+            window.Close();
+        });
+        window.Load(trusted).WaitForClose();
+        if (!trustedPassed || !foreignDenied || changes != 5)
+            throw new InvalidOperationException("Origin-scoped web object calls failed.");
+    }
+
     private static void VerifyChildLifetime()
     {
         var root = new PhotinoWindow().SetNotificationsEnabled(false);

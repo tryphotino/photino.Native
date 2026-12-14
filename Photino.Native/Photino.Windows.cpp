@@ -3,6 +3,7 @@
 #include "Photino.Windows.DarkMode.h"
 #include "Photino.Windows.ToastHandler.h"
 
+#include "json.hpp"
 #include <comdef.h>
 #include <Shlwapi.h>
 #include <wrl.h>
@@ -970,6 +971,24 @@ std::wstring Photino::ToUTF16String(AutoString source)
 	return result;
 }
 
+HRESULT Photino::HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args, const char* source)
+{
+	wil::unique_cotaskmem_string raw;
+	RETURN_IF_FAILED(args->get_WebMessageAsJson(&raw));
+	auto call = nlohmann::json::parse(std::wstring(raw.get()), nullptr, false);
+	if (!call.is_object() || !call.contains("photinoRequest") ||
+		!call["photinoRequest"].is_string() || !call.contains("body") ||
+		!call["body"].is_string()) return S_OK;
+	auto alive = _alive;
+	auto document = _documentId;
+	auto result = CallWebObject(document && *source ? source : nullptr, call["body"].get_ref<const std::string&>().c_str());
+	if (*alive && document && document == _documentId) {
+		auto reply = nlohmann::json{{"photinoReply", call["photinoRequest"]}, {"body", result}}.dump();
+		return webview->PostWebMessageAsJson(ToUTF16String(reinterpret_cast<AutoString>(&reply[0])).c_str());
+	}
+	return S_OK;
+}
+
 void Photino::AttachWebView()
 {
 	PCWSTR runtimePath = _webview2RuntimePath.empty() ? nullptr : _webview2RuntimePath.c_str();
@@ -1042,12 +1061,12 @@ void Photino::AttachWebView()
 							}).Get(), &contentToken);
 
 						EventRegistrationToken webMessageToken;
-						_webviewWindow->AddScriptToExecuteOnDocumentCreated(L"window.external = { sendMessage: function(message) { window.chrome.webview.postMessage(message); }, receiveMessage: function(callback) { window.chrome.webview.addEventListener(\'message\', function(e) { callback(e.data); }); } };", nullptr);
+						_webviewWindow->AddScriptToExecuteOnDocumentCreated(L"window.external = { sendMessage: function(message) { window.chrome.webview.postMessage(message); }, receiveMessage: function(callback) { window.chrome.webview.addEventListener(\'message\', function(e) { if (typeof e.data === 'string') callback(e.data); }); } };", nullptr);
 						_webviewWindow->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
 							[this, alive](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
 								if (!*alive) return S_OK;
 								wil::unique_cotaskmem_string message;
-								RETURN_IF_FAILED(args->TryGetWebMessageAsString(&message));
+								const bool isText = SUCCEEDED(args->TryGetWebMessageAsString(&message));
 								wil::unique_cotaskmem_string source;
 								std::string utf8;
 								wil::unique_cotaskmem_string current;
@@ -1059,6 +1078,7 @@ void Photino::AttachWebView()
 										WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
 									}
 								}
+								if (!isText) return HandleWebObjectCall(webview, args, utf8.c_str());
 								DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
 								return S_OK;
 							}).Get(), &webMessageToken);

@@ -19,8 +19,27 @@ void DeliverWebMessage(WebMessageReceivedCallback callback, AutoString message, 
 	callback(message);
 }
 
+std::string Photino::CallWebObject(const char* source, const char* request)
+{
+	if (!_webObjectCallback || !source || !request) return R"({"error":"Call unavailable"})";
+	auto response = _webObjectCallback(source, request);
+	if (!response) return R"({"error":"Call failed"})";
+	std::string result(response);
+#ifdef _WIN32
+	CoTaskMemFree(response);
+#else
+	free(response);
+#endif
+	return result;
+}
+
 extern "C"
 {
+	EXPORTED void Photino_SetWebObjectHandler_v1(Photino* instance, WebObjectCallback callback)
+	{
+		if (instance) instance->SetWebObjectHandler(callback);
+	}
+
 	EXPORTED const char* Photino_GetCurrentWebMessageSource_v1()
 	{
 		return messageSource;
