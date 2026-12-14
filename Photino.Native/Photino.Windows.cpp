@@ -3,14 +3,13 @@
 #include "Photino.Windows.DarkMode.h"
 #include "Photino.Windows.ToastHandler.h"
 
-#include <mutex>
-#include <condition_variable>
 #include <comdef.h>
 #include <Shlwapi.h>
 #include <wrl.h>
 #include <windows.h>
 #include <algorithm>
 #include <limits>
+#include <mutex>
 #include <WebView2EnvironmentOptions.h>
 #include <Shellscalingapi.h>
 
@@ -25,18 +24,37 @@ using namespace Microsoft::WRL;
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 LPCWSTR CLASS_NAME = L"Photino";
-std::mutex invokeLockMutex;
 HINSTANCE Photino::_hInstance;
-HWND messageLoopRootWindowHandle;
-std::map<HWND, Photino*> hwndToPhotino;
-wchar_t _webview2RuntimePath[MAX_PATH];
-
-
-struct InvokeWaitInfo
-{
-	std::condition_variable completionNotifier;
-	bool isCompleted;
+thread_local HWND messageLoopRootWindowHandle;
+static thread_local bool windowDestroyed;
+static thread_local ACTION afterWindowDestroyed;
+thread_local std::map<HWND, Photino*> hwndToPhotino;
+// A window message carries an opaque key. Only the sending thread owns the request.
+struct InvokeRequest {
+	HWND hwnd;
+	Photino* instance;
+	ACTION callback;
 };
+static std::mutex invokeMutex;
+static std::map<const InvokeRequest*, InvokeRequest> pendingInvokes;
+
+static int DispatchToWindow(HWND hwnd, Photino* instance, ACTION callback)
+{
+	if (!hwnd || !instance || !callback) return 0;
+	InvokeRequest request{hwnd, instance, callback};
+	{
+		std::lock_guard<std::mutex> guard(invokeMutex);
+		pendingInvokes.emplace(&request, request);
+	}
+	auto result = SendMessageW(hwnd, WM_USER_INVOKE, reinterpret_cast<WPARAM>(&request), 0);
+	std::lock_guard<std::mutex> guard(invokeMutex);
+	pendingInvokes.erase(&request);
+	return static_cast<int>(result);
+}
+
+static std::wstring _webview2RuntimePath;
+
+
 
 struct ShowMessageParams
 {
@@ -77,94 +95,18 @@ void Photino::Register(HINSTANCE hInstance)
 
 Photino::Photino(PhotinoInitParams* initParams)
 {
-	//wchar_t msg[50];
-	//swprintf(msg, 50, L"Size: %i", initParams->Size);
-	//MessageBox(nullptr, msg, L"", MB_OK);
-
-	//wchar_t msg[50];
-	//swprintf(msg, 50, L"MaxWidth: %i", initParams->MaxWidth);
-	//MessageBox(nullptr, msg, L"", MB_OK);
-
-	if (initParams->Size != sizeof(PhotinoInitParams))
+	_windowTitle = ToUTF16String(initParams->Title);
+	_startUrl = ToUTF16String(initParams->StartUrl);
+	_startString = ToUTF16String(initParams->StartString);
+	_temporaryFilesPath = ToUTF16String(initParams->TemporaryFilesPath);
+	_userAgent = ToUTF16String(initParams->UserAgent);
+	_browserControlInitParameters = ToUTF16String(initParams->BrowserControlInitParameters);
+	_notificationRegistrationId = ToUTF16String(initParams->NotificationRegistrationId);
+	if (initParams->NotificationsEnabled)
 	{
-		wchar_t msg[200];
-		swprintf(msg, 200, L"Initial parameters passed are %i bytes, but expected %I64i bytes.", initParams->Size, sizeof(PhotinoInitParams));
-		MessageBox(nullptr, msg, L"Native Initialization Failed", MB_OK);
-		exit(0);
+		WinToast::instance()->setAppName(_windowTitle);
+		WinToast::instance()->setAppUserModelId(_notificationRegistrationId.empty() ? _windowTitle : _notificationRegistrationId);
 	}
-
-	_windowTitle = new wchar_t[256];
-	if (initParams->Title != NULL)
-	{
-		AutoString wTitle = ToUTF16String(initParams->Title);
-		if (initParams->NotificationsEnabled)
-		{
-			WinToast::instance()->setAppName(wTitle);
-			if (_notificationRegistrationId == NULL)
-				WinToast::instance()->setAppUserModelId(wTitle);
-		}
-		wcscpy(_windowTitle, wTitle);
-	}
-	else
-		_windowTitle[0] = 0;
-
-	_startUrl = NULL;
-	if (initParams->StartUrl != NULL)
-	{
-		_startUrl = new wchar_t[2048];
-		if (_startUrl == NULL) exit(0);
-		//AutoString wStartUrl = ToUTF16String(initParams->StartUrl);	//Conversion is done in Navigate method. Don't do it twice
-		//wcscpy(_startUrl, wStartUrl);
-		wcscpy(_startUrl, initParams->StartUrl);
-	}
-
-	_startString = NULL;
-	if (initParams->StartString != NULL)
-	{
-		//AutoString wStartString = ToUTF16String(initParams->StartString);	//Conversion is done in Navigate method. Don't do it twice
-		//_startString = new wchar_t[wcslen(wStartString) + 1];
-		_startString = new wchar_t[wcslen(initParams->StartString) + 1];
-		if (_startString == NULL) exit(0);
-		//wcscpy(_startString, wStartString);
-		wcscpy(_startString, initParams->StartString);
-	}
-
-	_temporaryFilesPath = NULL;
-	if (initParams->TemporaryFilesPath != NULL)
-	{
-		_temporaryFilesPath = new wchar_t[256];
-		if (_temporaryFilesPath == NULL) exit(0);
-		AutoString wTemporaryFilesPath = ToUTF16String(initParams->TemporaryFilesPath);
-		wcscpy(_temporaryFilesPath, wTemporaryFilesPath);
-	}
-
-	_userAgent = NULL;
-	if (initParams->UserAgent != NULL)
-	{
-		AutoString wUserAgent = ToUTF16String(initParams->UserAgent);
-		_userAgent = new wchar_t[wcslen(wUserAgent) + 1];
-		if (_userAgent == NULL) exit(0);
-		wcscpy(_userAgent, wUserAgent);
-	}
-
-	_browserControlInitParameters = NULL;
-	if (initParams->BrowserControlInitParameters != NULL)
-	{
-		AutoString wBrowserControlInitParameters = ToUTF16String(initParams->BrowserControlInitParameters);
-		_browserControlInitParameters = new wchar_t[wcslen(wBrowserControlInitParameters) + 1];
-		if (_browserControlInitParameters == NULL) exit(0);
-		wcscpy(_browserControlInitParameters, wBrowserControlInitParameters);
-	}
-
-	_notificationRegistrationId = NULL;
-	if (initParams->NotificationRegistrationId != NULL)
-	{
-		AutoString wNotificationRegistrationId = ToUTF16String(initParams->NotificationRegistrationId);
-		_notificationRegistrationId = new wchar_t[wcslen(wNotificationRegistrationId) + 1];
-		if (_notificationRegistrationId == NULL) exit(0);
-		wcscpy(_notificationRegistrationId, wNotificationRegistrationId);
-	}
-
 
 	_transparentEnabled = initParams->Transparent;
 	_contextMenuEnabled = initParams->ContextMenuEnabled;
@@ -202,12 +144,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	for (int i = 0; i < 16; ++i)
 	{
 		if (initParams->CustomSchemeNames[i] != NULL)
-		{
-			wchar_t* name = new wchar_t[50];
-			AutoString wCustomSchemeNames = ToUTF16String(initParams->CustomSchemeNames[i]);
-			wcscpy(name, wCustomSchemeNames);
-			_customSchemeNames.push_back(name);
-		}
+			AddCustomSchemeName(initParams->CustomSchemeNames[i]);
 	}
 
 	_parent = initParams->ParentInstance;
@@ -261,7 +198,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	_hWnd = CreateWindowEx(
 		initParams->Transparent ? WS_EX_LAYERED : 0, //WS_EX_OVERLAPPEDWINDOW, //An optional extended window style.
 		CLASS_NAME,					//Window class
-		_windowTitle,		//Window text
+		_windowTitle.c_str(),		//Window text
 		initParams->Chromeless || initParams->FullScreen ? WS_POPUP : WS_OVERLAPPEDWINDOW,	//Window style
 
 		// Size and position
@@ -272,12 +209,15 @@ Photino::Photino(PhotinoInitParams* initParams)
 		_hInstance, //Instance handle
 		this        //Additional application data
 	);
+	if (!_hWnd) {
+		_startupResult = HRESULT_FROM_WIN32(GetLastError());
+		return;
+	}
 	hwndToPhotino[_hWnd] = this;
 
 	if (initParams->WindowIconFile != NULL)
 	{
-		AutoString wWindowIconFile = ToUTF16String(initParams->WindowIconFile);
-		Photino::SetIconFile(wWindowIconFile);
+		SetIconFile(initParams->WindowIconFile);
 	}
 		
 
@@ -298,10 +238,6 @@ Photino::Photino(PhotinoInitParams* initParams)
 
 	if (initParams->NotificationsEnabled)
 	{
-		if (_notificationRegistrationId != NULL)
-			WinToast::instance()->setAppUserModelId(_notificationRegistrationId);
-
-		this->_toastHandler = new WinToastHandler(this);
 		WinToast::instance()->initialize();
 
 	}
@@ -314,11 +250,27 @@ Photino::Photino(PhotinoInitParams* initParams)
 
 Photino::~Photino()
 {
-	if (_startUrl != NULL) delete[]_startUrl;
-	if (_startString != NULL) delete[]_startString;
-	if (_temporaryFilesPath != NULL) delete[]_temporaryFilesPath;
-	if (_windowTitle != NULL) delete[]_windowTitle;
-	if (_notificationsEnabled && _toastHandler != NULL) delete _toastHandler;
+	if (_hWnd) DestroyWindow(_hWnd);
+	*_alive = false;
+	delete _dialog;
+}
+
+void Photino::WindowDestroyed()
+{
+	windowDestroyed = true;
+	*_alive = false;
+	_documentId = 0;
+	_hWnd = nullptr;
+	if (_webviewController) _webviewController->Close();
+	_webviewWindow.reset();
+	_webviewController.reset();
+	_webviewEnvironment.reset();
+}
+
+void Photino::FailStartup(HRESULT error)
+{
+	_startupResult = error;
+	if (_hWnd) DestroyWindow(_hWnd);
 }
 
 HWND Photino::getHwnd()
@@ -398,6 +350,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	case WM_ACTIVATE:
 	{
 		Photino* Photino = hwndToPhotino[hwnd];
+		if (!Photino) break;
 		if (LOWORD(wParam) == WA_INACTIVE) 
 		{
 			Photino->InvokeFocusOut();
@@ -435,7 +388,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		}
 		// Only terminate the message loop if the window being closed is the one that
 		// started the message loop
-		hwndToPhotino.erase(hwnd);
+		auto found = hwndToPhotino.find(hwnd);
+		if (found != hwndToPhotino.end()) {
+			auto window = found->second;
+			hwndToPhotino.erase(found);
+			if (window) window->WindowDestroyed();
+		}
 		if (hwnd == messageLoopRootWindowHandle)
 			PostQuitMessage(0);
 
@@ -443,16 +401,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_USER_INVOKE:
 	{
-		ACTION callback = (ACTION)wParam;
-		callback();
-		InvokeWaitInfo* waitInfo = (InvokeWaitInfo*)lParam;
+		ACTION callback;
 		{
-			std::lock_guard<std::mutex> guard(invokeLockMutex);
-			waitInfo->isCompleted = true;
+			std::lock_guard<std::mutex> guard(invokeMutex);
+			auto pending = pendingInvokes.find(reinterpret_cast<const InvokeRequest*>(wParam));
+			auto window = hwndToPhotino.find(hwnd);
+			if (pending == pendingInvokes.end() || pending->second.hwnd != hwnd ||
+				window == hwndToPhotino.end() || pending->second.instance != window->second) return 0;
+			callback = pending->second.callback;
+			pendingInvokes.erase(pending);
 		}
-		waitInfo->completionNotifier.notify_one();
-		//delete waitInfo; ?
-		return 0;
+		callback();
+		return 1;
 	}
 	case WM_GETMINMAXINFO:
 	{
@@ -573,18 +533,12 @@ void Photino::Close()
 
 void Photino::GetTransparentEnabled(bool* enabled)
 {
-	ICoreWebView2Controller2* controller2;
-	_webviewController->QueryInterface(&controller2);
-	COREWEBVIEW2_COLOR backgroundColor;
-	controller2->get_DefaultBackgroundColor(&backgroundColor);
-	*enabled = backgroundColor.A == 0;
+	*enabled = _transparentEnabled;
 }
 
 void Photino::GetContextMenuEnabled(bool* enabled)
 {
-	ICoreWebView2Settings* settings;
-	HRESULT r = _webviewWindow->get_Settings(&settings);
-	settings->get_AreDefaultContextMenusEnabled((BOOL*)enabled);
+	*enabled = _contextMenuEnabled;
 }
 
 void Photino::GetZoomEnabled(bool* enabled)
@@ -596,9 +550,7 @@ void Photino::GetZoomEnabled(bool* enabled)
 
 void Photino::GetDevToolsEnabled(bool* enabled)
 {
-	ICoreWebView2Settings* settings;
-	HRESULT r = _webviewWindow->get_Settings(&settings);
-	settings->get_AreDevToolsEnabled((BOOL*)enabled);
+	*enabled = _devToolsEnabled;
 }
 
 void Photino::GetFullScreen(bool* fullScreen)
@@ -615,7 +567,7 @@ void Photino::GetGrantBrowserPermissions(bool* grant)
 
 AutoString Photino::GetUserAgent()
 {
-	return this->_userAgent;
+	return _userAgent.empty() ? nullptr : const_cast<wchar_t*>(_userAgent.c_str());
 }
 
 void Photino::GetMediaAutoplayEnabled(bool* enabled)
@@ -660,19 +612,19 @@ void Photino::GetNotificationsEnabled(bool* enabled)
 
 AutoString Photino::GetIconFileName()
 {
-	return this->_iconFileName;
+	return _iconFileName.empty() ? nullptr : const_cast<wchar_t*>(_iconFileName.c_str());
 }
 
 void Photino::GetMaximized(bool* isMaximized)
 {
 	LONG lStyles = GetWindowLong(_hWnd, GWL_STYLE);
-	if (lStyles & WS_MAXIMIZE) *isMaximized = true;
+	*isMaximized = (lStyles & WS_MAXIMIZE) != 0;
 }
 
 void Photino::GetMinimized(bool* isMinimized)
 {
 	LONG lStyles = GetWindowLong(_hWnd, GWL_STYLE);
-	if (lStyles & WS_MINIMIZE) *isMinimized = true;
+	*isMinimized = (lStyles & WS_MINIMIZE) != 0;
 }
 
 void Photino::GetPosition(int* x, int* y)
@@ -686,7 +638,7 @@ void Photino::GetPosition(int* x, int* y)
 void Photino::GetResizable(bool* resizable)
 {
 	LONG lStyles = GetWindowLong(_hWnd, GWL_STYLE);
-	if (lStyles & WS_THICKFRAME) *resizable = true;
+	*resizable = (lStyles & WS_THICKFRAME) != 0;
 }
 
 unsigned int Photino::GetScreenDpi()
@@ -708,19 +660,20 @@ AutoString Photino::GetTitle()
 	//wchar_t* title = new wchar_t[titleLength];
 	//GetWindowText(_hWnd, title, titleLength);
 	//MessageBox(nullptr, title, L"", MB_OK);
-	return _windowTitle;
+	return const_cast<wchar_t*>(_windowTitle.c_str());
 }
 
 void Photino::GetTopmost(bool* topmost)
 {
-	LONG lStyles = GetWindowLong(_hWnd, GWL_STYLE);
+	LONG lStyles = GetWindowLong(_hWnd, GWL_EXSTYLE);
 	if (lStyles & WS_EX_TOPMOST) *topmost = true;
 	else *topmost = false;
 }
 
 void Photino::GetZoom(int* zoom)
 {
-	double rawValue = 0;
+	if (!_webviewController) { *zoom = _zoom; return; }
+	double rawValue = _zoom / 100.0;
 	_webviewController->get_ZoomFactor(&rawValue);
 	rawValue = (rawValue * 100.0) + 0.5;		//account for rounding issues
 	*zoom = (int)rawValue;
@@ -730,14 +683,16 @@ void Photino::GetZoom(int* zoom)
 
 void Photino::NavigateToString(AutoString content)
 {
-	content = ToUTF16String(content);
-	_webviewWindow->NavigateToString(content);
+	_startString = ToUTF16String(content);
+	_startUrl.clear();
+	if (_webviewWindow) _webviewWindow->NavigateToString(_startString.c_str());
 }
 
 void Photino::NavigateToUrl(AutoString url)
 {
-	url = ToUTF16String(url);
-	_webviewWindow->Navigate(url);
+	_startUrl = ToUTF16String(url);
+	_startString.clear();
+	if (_webviewWindow) _webviewWindow->Navigate(_startUrl.c_str());
 }
 
 void Photino::Restore()
@@ -747,28 +702,28 @@ void Photino::Restore()
 
 void Photino::SendWebMessage(AutoString message)
 {
-	message = ToUTF16String(message);
-	_webviewWindow->PostWebMessageAsString(message);
+	if (_webviewWindow) _webviewWindow->PostWebMessageAsString(ToUTF16String(message).c_str());
 }
 
 
 void Photino::SetTransparentEnabled(bool enabled)
 {
-	ICoreWebView2Controller2* controller2;
-	_webviewController->QueryInterface(&controller2);
-	COREWEBVIEW2_COLOR backgroundColor;
+	_transparentEnabled = enabled;
+	if (!_webviewController) return;
+	auto controller2 = _webviewController.try_query<ICoreWebView2Controller2>();
+	if (!controller2) return;
+	COREWEBVIEW2_COLOR backgroundColor{};
 	controller2->get_DefaultBackgroundColor(&backgroundColor);
 	backgroundColor.A = enabled ? 0 : 255;
 	controller2->put_DefaultBackgroundColor(backgroundColor);
-	_webviewWindow->Reload();
 }
 
 void Photino::SetContextMenuEnabled(bool enabled)
 {
-	ICoreWebView2Settings* settings;
-	HRESULT r = _webviewWindow->get_Settings(&settings);
-	settings->put_AreDefaultContextMenusEnabled(enabled);
-	_webviewWindow->Reload();
+	_contextMenuEnabled = enabled;
+	wil::com_ptr<ICoreWebView2Settings> settings;
+	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)))
+		settings->put_AreDefaultContextMenusEnabled(enabled);
 }
 
 void Photino::SetZoomEnabled(bool enabled)
@@ -781,10 +736,10 @@ void Photino::SetZoomEnabled(bool enabled)
 
 void Photino::SetDevToolsEnabled(bool enabled)
 {
-	ICoreWebView2Settings* settings;
-	HRESULT r = _webviewWindow->get_Settings(&settings);
-	settings->put_AreDevToolsEnabled(enabled);
-	_webviewWindow->Reload();
+	_devToolsEnabled = enabled;
+	wil::com_ptr<ICoreWebView2Settings> settings;
+	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)))
+		settings->put_AreDevToolsEnabled(enabled);
 }
 
 void Photino::SetFullScreen(bool fullScreen)
@@ -825,8 +780,9 @@ void Photino::SetFullScreen(bool fullScreen)
 
 void Photino::SetIconFile(AutoString filename)
 {
-	HICON iconSmall = (HICON)LoadImage(NULL, filename, IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
-	HICON iconBig = (HICON)LoadImage(NULL, filename, IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
+	_iconFileName = ToUTF16String(filename);
+	HICON iconSmall = (HICON)LoadImage(NULL, _iconFileName.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
+	HICON iconBig = (HICON)LoadImage(NULL, _iconFileName.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
 
 	if (iconSmall && iconBig)
 	{
@@ -834,7 +790,6 @@ void Photino::SetIconFile(AutoString filename)
 		SendMessage(_hWnd, WM_SETICON, ICON_BIG, (LPARAM)iconBig);
 	}
 
-	this->_iconFileName = filename;
 }
 
 void Photino::SetMinimized(bool minimized)
@@ -852,10 +807,8 @@ void Photino::SetMinSize(int width, int height)
 
 	int currWidth, currHeight;
 	GetSize(&currWidth, &currHeight);
-	if (currWidth < _minWidth)
-		SetSize(_minWidth, currHeight);
-	if (currHeight < _minHeight)
-		SetSize(currWidth, _minHeight);
+	if (currWidth < width || currHeight < height)
+		SetSize((std::max)(currWidth, width), (std::max)(currHeight, height));
 }
 
 void Photino::SetMaximized(bool maximized)
@@ -873,10 +826,8 @@ void Photino::SetMaxSize(int width, int height)
 
 	int currWidth, currHeight;
 	GetSize(&currWidth, &currHeight);
-	if (currWidth > _maxWidth)
-		SetSize(_maxWidth, currHeight);
-	if (currWidth > _maxHeight)
-		SetSize(currWidth, _maxHeight);
+	if (currWidth > width || currHeight > height)
+		SetSize((std::min)(currWidth, width), (std::min)(currHeight, height));
 }
 
 void Photino::SetPosition(int x, int y)
@@ -899,35 +850,25 @@ void Photino::SetSize(int width, int height)
 
 void Photino::SetTitle(AutoString title)
 {
-	title = ToUTF16String(title);
-	if (wcslen(title) > 255)
-	{
-		for (int i = 0; i < 256; i++)
-			_windowTitle[i] = title[i];
-		_windowTitle[255] = 0;
-	}
-	else
-		wcscpy(_windowTitle, title);
-	SetWindowText(_hWnd, title);
+	_windowTitle = ToUTF16String(title);
+	SetWindowText(_hWnd, _windowTitle.c_str());
 	if (_notificationsEnabled)
 	{
-		WinToast::instance()->setAppName(title);
-		if (_notificationRegistrationId == NULL)
-			WinToast::instance()->setAppUserModelId(title);
+		WinToast::instance()->setAppName(_windowTitle);
+		if (_notificationRegistrationId.empty())
+			WinToast::instance()->setAppUserModelId(_windowTitle);
 	}
 }
 
 void Photino::SetTopmost(bool topmost)
 {
-	LONG_PTR style = GetWindowLongPtr(_hWnd, GWL_STYLE);
-	if (topmost) style |= WS_EX_TOPMOST;
-	else style &= (~WS_EX_TOPMOST);
-	SetWindowLongPtr(_hWnd, GWL_STYLE, style);
 	SetWindowPos(_hWnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
 }
 
 void Photino::SetZoom(int zoom)
 {
+	_zoom = zoom;
+	if (!_webviewController) return;
 	double newZoom = zoom / 100.0;
 	HRESULT r = _webviewController->put_ZoomFactor(newZoom);
 	//wchar_t msg[50];
@@ -939,30 +880,34 @@ void Photino::SetZoom(int zoom)
 
 void Photino::ShowNotification(AutoString title, AutoString body)
 {
-	title = ToUTF16String(title);
-	body = ToUTF16String(body);
 	if (_notificationsEnabled && WinToast::isCompatible())
 	{
 		WinToastTemplate toast = WinToastTemplate(WinToastTemplate::ImageAndText02);
-		toast.setTextField(title, WinToastTemplate::FirstLine);
-		toast.setTextField(body, WinToastTemplate::SecondLine);
-		if (this->_iconFileName != NULL)
+		toast.setTextField(ToUTF16String(title), WinToastTemplate::FirstLine);
+		toast.setTextField(ToUTF16String(body), WinToastTemplate::SecondLine);
+		if (!_iconFileName.empty())
 			toast.setImagePath(this->_iconFileName);
-		WinToast::instance()->showToast(toast, _toastHandler);
+		WinToast::instance()->showToast(toast, new WinToastHandler(_hWnd));
 	}
 }
 
 void Photino::WaitForExit()
 {
+	if (!_hWnd) return;
 	messageLoopRootWindowHandle = _hWnd;
 
 	// Run the message loop
 	MSG msg = { };
-	while (GetMessage(&msg, NULL, 0, 0))
+	while (GetMessage(&msg, NULL, 0, 0) > 0)
 	{
 		TranslateMessage(&msg);
 		DispatchMessage(&msg);
+		if (windowDestroyed && afterWindowDestroyed) {
+			windowDestroyed = false;
+			afterWindowDestroyed();
+		}
 	}
+	messageLoopRootWindowHandle = nullptr;
 }
 
 
@@ -974,7 +919,7 @@ void Photino::WaitForExit()
 BOOL MonitorEnum(HMONITOR monitor, HDC, LPRECT, LPARAM arg)
 {
 	auto callback = (GetAllMonitorsCallback)arg;
-	UINT dpiX, dpiY;
+	UINT dpiX = 96, dpiY = 96;
 	MONITORINFO info = {};
 	info.cbSize = sizeof(MONITORINFO);
 	GetMonitorInfo(monitor, &info);
@@ -1002,13 +947,7 @@ void Photino::GetAllMonitors(GetAllMonitorsCallback callback)
 
 void Photino::Invoke(ACTION callback)
 {
-	InvokeWaitInfo waitInfo = {};
-	PostMessage(_hWnd, WM_USER_INVOKE, (WPARAM)callback, (LPARAM)&waitInfo);
-
-	// Block until the callback is actually executed and completed
-	// TODO: Add return values, exception handling, etc.
-	std::unique_lock<std::mutex> uLock(invokeLockMutex);
-	waitInfo.completionNotifier.wait(uLock, [&] { return waitInfo.isCompleted; });
+	DispatchToWindow(_hWnd, this, callback);
 }
 
 
@@ -1017,47 +956,23 @@ void Photino::Invoke(ACTION callback)
 
 //private methods
 
-AutoString Photino::ToUTF8String(AutoString source)
+std::wstring Photino::ToUTF16String(AutoString source)
 {
-	AutoString response;
-	std::string* stringBuffer = new std::string();
-	int inLen = (int)wcslen(source);
-	int result = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)source, inLen, NULL, 0, NULL, 0);
-	if (result < 0)
-	{
-		response = (AutoString)"UTF8 to UTF16 convert failed";
-	}
-	else
-	{
-		stringBuffer->resize(result, 0);
-		result = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)source, inLen, &(*stringBuffer)[0], result, NULL, 0);
-		response = (AutoString)stringBuffer->c_str();
-	}
-	return response;
-}
-AutoString Photino::ToUTF16String(AutoString source)
-{
-	AutoString response;
-	std::wstring* wideBuffer = new std::wstring();
-	int inLen = (int)strlen((char*)source);	
-	int result = MultiByteToWideChar(CP_UTF8, 0, (char*)source, inLen, NULL, 0);
-	if (result < 0)
-	{
-		response = (AutoString)"UTF8 to UTF16 convert failed";
-	}
-	else
-	{
-		wideBuffer->resize(result, 0);
-		result = MultiByteToWideChar(CP_UTF8, 0, (char*)source, inLen, &(*wideBuffer)[0], result);
-		response = (AutoString)wideBuffer->c_str();
-	}
-	return response;
+	const char* utf8 = reinterpret_cast<const char*>(source);
+	if (!utf8 || !*utf8)
+		return {};
+	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+	if (!length)
+		return {};
+	std::wstring result(length, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, &result[0], length);
+	result.pop_back(); // Exclude the converted terminator.
+	return result;
 }
 
 void Photino::AttachWebView()
 {
-	size_t runtimePathLen = wcsnlen(_webview2RuntimePath, _countof(_webview2RuntimePath));
-	PCWSTR runtimePath = runtimePathLen > 0 ? &_webview2RuntimePath[0] : nullptr;
+	PCWSTR runtimePath = _webview2RuntimePath.empty() ? nullptr : _webview2RuntimePath.c_str();
 
 	//TODO: Implement special startup strings.
 	//https://peter.sh/experiments/chromium-command-line-switches/
@@ -1066,7 +981,7 @@ void Photino::AttachWebView()
 	//Add together all 7 special startup strings, plus the generic one passed by the user to make one big string. Try not to duplicate anything. Separate with spaces.
 	
 	std::wstring startupString = L"";
-	if (_userAgent != NULL && wcslen(_userAgent) > 0)
+	if (!_userAgent.empty())
 		startupString += L"--user-agent=\"" + std::wstring(_userAgent) + L"\" ";
 	if (_mediaAutoplayEnabled) 
 		startupString += L"--autoplay-policy=no-user-gesture-required ";
@@ -1082,77 +997,106 @@ void Photino::AttachWebView()
 		startupString += L"--disable-smooth-scrolling ";
 	if (_ignoreCertificateErrorsEnabled)
 		startupString += L"--ignore-certificate-errors ";
-	if (_browserControlInitParameters != NULL)
+	if (!_browserControlInitParameters.empty())
 		startupString += _browserControlInitParameters;	//e.g.--hide-scrollbars
 
 	auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
 	if (startupString.length() > 0)
 		options->put_AdditionalBrowserArguments(startupString.c_str());
 
-	HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(runtimePath, _temporaryFilesPath, options.Get(),
+	HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(runtimePath, _temporaryFilesPath.empty() ? nullptr : _temporaryFilesPath.c_str(), options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-			[&](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
-				if (result != S_OK) { return result; }
+			[this, alive = _alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+				if (!*alive) return S_OK;
+				if (FAILED(result)) { FailStartup(result); return result; }
 				HRESULT envResult = env->QueryInterface(&_webviewEnvironment);
-				if (envResult != S_OK) { return envResult; }
+				if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
 
-				env->CreateCoreWebView2Controller(_hWnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-					[&](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+				HRESULT createResult = env->CreateCoreWebView2Controller(_hWnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+					[this, alive](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
 
-						if (result != S_OK) { return result; }
+						if (!*alive) return S_OK;
+						if (FAILED(result)) { FailStartup(result); return result; }
 
 						HRESULT envResult = controller->QueryInterface(&_webviewController);
-						if (envResult != S_OK) { return envResult; }
-						_webviewController->get_CoreWebView2(&_webviewWindow);
+						if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
+						envResult = _webviewController->get_CoreWebView2(&_webviewWindow);
+						if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
 
-						ICoreWebView2Settings* Settings;
-						_webviewWindow->get_Settings(&Settings);
+						wil::com_ptr<ICoreWebView2Settings> Settings;
+						RETURN_IF_FAILED(_webviewWindow->get_Settings(&Settings));
 						Settings->put_AreHostObjectsAllowed(TRUE);
 						Settings->put_IsScriptEnabled(TRUE);
 						Settings->put_AreDefaultScriptDialogsEnabled(TRUE);
 						Settings->put_IsWebMessageEnabled(TRUE);
 
+						EventRegistrationToken navigationToken, contentToken;
+						_webviewWindow->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+							[this, alive](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
+								if (*alive) _documentId = 0;
+								return S_OK;
+							}).Get(), &navigationToken);
+						_webviewWindow->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+							[this, alive](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) -> HRESULT {
+								return *alive ? args->get_NavigationId(&_documentId) : S_OK;
+							}).Get(), &contentToken);
+
 						EventRegistrationToken webMessageToken;
 						_webviewWindow->AddScriptToExecuteOnDocumentCreated(L"window.external = { sendMessage: function(message) { window.chrome.webview.postMessage(message); }, receiveMessage: function(callback) { window.chrome.webview.addEventListener(\'message\', function(e) { callback(e.data); }); } };", nullptr);
 						_webviewWindow->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-							[&](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+							[this, alive](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+								if (!*alive) return S_OK;
 								wil::unique_cotaskmem_string message;
-								args->TryGetWebMessageAsString(&message);
-								_webMessageReceivedCallback(message.get());
+								RETURN_IF_FAILED(args->TryGetWebMessageAsString(&message));
+								wil::unique_cotaskmem_string source;
+								std::string utf8;
+								wil::unique_cotaskmem_string current;
+								if (SUCCEEDED(args->get_Source(&source)) && source &&
+									SUCCEEDED(webview->get_Source(&current)) && current && wcscmp(current.get(), source.get()) == 0) {
+									int length = WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, nullptr, 0, nullptr, nullptr);
+									if (length > 0) {
+										utf8.resize(length);
+										WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
+									}
+								}
+								DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
 								return S_OK;
 							}).Get(), &webMessageToken);
 
 						EventRegistrationToken webResourceRequestedToken;
 						_webviewWindow->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
 						_webviewWindow->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-							[&](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args)
+							[this, alive](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT
 							{
-								ICoreWebView2WebResourceRequest* req;
-								args->get_Request(&req);
+								if (!*alive) return S_OK;
+								wil::com_ptr<ICoreWebView2WebResourceRequest> req;
+								RETURN_IF_FAILED(args->get_Request(&req));
 
 								wil::unique_cotaskmem_string uri;
-								req->get_Uri(&uri);
+								RETURN_IF_FAILED(req->get_Uri(&uri));
 								std::wstring uriString = uri.get();
 								size_t colonPos = uriString.find(L':', 0);
-								if (colonPos > 0)
+								if (colonPos != std::wstring::npos && colonPos > 0)
 								{
 									std::wstring scheme = uriString.substr(0, colonPos);
-									std::vector<wchar_t*>::iterator it = std::find(_customSchemeNames.begin(), _customSchemeNames.end(), scheme);
+									auto it = std::find(_customSchemeNames.begin(), _customSchemeNames.end(), scheme);
 
 									if (it != _customSchemeNames.end() && _customSchemeCallback != NULL)
 									{
 										int numBytes;
-										AutoString contentType;
+										wil::unique_cotaskmem_string contentType;
 										wil::unique_cotaskmem dotNetResponse(_customSchemeCallback((AutoString)uriString.c_str(), &numBytes, &contentType));
 
 										if (dotNetResponse != nullptr && contentType != nullptr)
 										{
-											std::wstring contentTypeWS = contentType;
+											std::wstring contentTypeWS = contentType.get();
 
-											IStream* dataStream = SHCreateMemStream((BYTE*)dotNetResponse.get(), numBytes);
+											wil::com_ptr<IStream> dataStream;
+											dataStream.attach(SHCreateMemStream((BYTE*)dotNetResponse.get(), numBytes));
+											RETURN_HR_IF_NULL(E_OUTOFMEMORY, dataStream.get());
 											wil::com_ptr<ICoreWebView2WebResourceResponse> response;
 											_webviewEnvironment->CreateWebResourceResponse(
-												dataStream, 200, L"OK", (L"Content-Type: " + contentTypeWS).c_str(),
+												dataStream.get(), 200, L"OK", (L"Content-Type: " + contentTypeWS).c_str(),
 												&response);
 											args->put_Response(response.get());
 										}
@@ -1166,22 +1110,22 @@ void Photino::AttachWebView()
 						EventRegistrationToken permissionRequestedToken;
 						_webviewWindow->add_PermissionRequested(
 							Callback<ICoreWebView2PermissionRequestedEventHandler>(
-								[&](ICoreWebView2* sender, ICoreWebView2PermissionRequestedEventArgs* args)	-> HRESULT {
-									if (_grantBrowserPermissions)
+								[this, alive](ICoreWebView2* sender, ICoreWebView2PermissionRequestedEventArgs* args)	-> HRESULT {
+									if (*alive && _grantBrowserPermissions)
 										args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
 									return S_OK;
 								})
 							.Get(),
 									&permissionRequestedToken);
 
-						if (_startUrl != NULL)
-							NavigateToUrl(_startUrl);
-						else if (_startString != NULL)
-							NavigateToString(_startString);
+						if (!_startUrl.empty())
+							_webviewWindow->Navigate(_startUrl.c_str());
+						else if (!_startString.empty())
+							_webviewWindow->NavigateToString(_startString.c_str());
 						else
 						{
-							MessageBox(nullptr, L"Neither StartUrl nor StartString was specified", L"Native Initialization Failed", MB_OK);
-							exit(0);
+							FailStartup(E_INVALIDARG);
+							return E_INVALIDARG;
 						}
 
 						if (_contextMenuEnabled == false)
@@ -1205,22 +1149,18 @@ void Photino::AttachWebView()
 
 						return S_OK;
 					}).Get());
-				return S_OK;
+				if (FAILED(createResult)) FailStartup(createResult);
+				return createResult;
 			}).Get());
 
-	if (envResult != S_OK)
-	{
-		_com_error err(envResult);
-		LPCTSTR errMsg = err.ErrorMessage();
-		MessageBox(_hWnd, errMsg, L"Error instantiating webview", MB_OK);
-	}
+	if (FAILED(envResult)) FailStartup(envResult);
 }
 
 
 bool Photino::EnsureWebViewIsInstalled()
 {
-	LPWSTR* versionInfo = new wchar_t* [100];
-	HRESULT ensureInstalledResult = GetAvailableCoreWebView2BrowserVersionString(nullptr, versionInfo);
+	wil::unique_cotaskmem_string versionInfo;
+	HRESULT ensureInstalledResult = GetAvailableCoreWebView2BrowserVersionString(nullptr, &versionInfo);
 
 	if (ensureInstalledResult != S_OK)
 		return InstallWebView2();
@@ -1235,7 +1175,7 @@ bool Photino::InstallWebView2()
 
 	if (S_OK == URLDownloadToFile(NULL, srcURL, destFile, 0, NULL))
 	{
-		LPWSTR command = new wchar_t[100]{ L"MicrosoftEdgeWebview2Setup.exe\0" };	//add these switches? /silent /install
+		wchar_t command[] = L"MicrosoftEdgeWebview2Setup.exe";	//add these switches? /silent /install
 
 		STARTUPINFO si;
 		PROCESS_INFORMATION pi;
@@ -1259,7 +1199,9 @@ bool Photino::InstallWebView2()
 		if(success)
 		{
 			// wait for the installation to complete
-			WaitForSingleObject(pi.hProcess, INFINITE);
+			DWORD exitCode = 1;
+			success = WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0
+				&& GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0;
 			CloseHandle(pi.hProcess);
 			CloseHandle(pi.hThread);
 		}
@@ -1332,7 +1274,7 @@ void Photino::SetWebView2RuntimePath(AutoString pathToWebView2)
 {
 	if (pathToWebView2 != NULL)
 	{
-		wcsncpy(_webview2RuntimePath, pathToWebView2, _countof(_webview2RuntimePath));
+		_webview2RuntimePath = ToUTF16String(pathToWebView2);
 	}
 }
 
@@ -1348,9 +1290,34 @@ void Photino::Show(bool isAlreadyShown)
 	// until the window is shown.
 	if (!_webviewController)
 	{
-		if (wcsnlen(_webview2RuntimePath, _countof(_webview2RuntimePath)) > 0 || Photino::EnsureWebViewIsInstalled())
+		if (!_webview2RuntimePath.empty() || Photino::EnsureWebViewIsInstalled())
 			Photino::AttachWebView();
 		else
-			exit(0);
+			FailStartup(HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE));
 	}
+}
+
+// Called on the WebView UI thread. WebView2 discards a pending post when its document navigates.
+extern "C" __declspec(dllexport) uint64_t Photino_GetDocumentId_win32_v1(HWND hwnd)
+{
+	auto found = hwndToPhotino.find(hwnd);
+	return found != hwndToPhotino.end() && found->second ? found->second->DocumentId() : 0;
+}
+
+extern "C" __declspec(dllexport) void Photino_SendDocumentMessage_win32_v1(HWND hwnd, uint64_t document, AutoString message)
+{
+	if (document && Photino_GetDocumentId_win32_v1(hwnd) == document)
+		hwndToPhotino.at(hwnd)->SendWebMessage(message);
+}
+
+extern "C" __declspec(dllexport) int Photino_InvokeWindow_win32_v1(HWND hwnd, Photino* instance, ACTION callback)
+{
+	return DispatchToWindow(hwnd, instance, callback);
+}
+
+extern "C" __declspec(dllexport) void Photino_WaitForExit_win32_v1(Photino* root, ACTION cleanup)
+{
+	afterWindowDestroyed = cleanup;
+	root->WaitForExit();
+	afterWindowDestroyed = nullptr;
 }

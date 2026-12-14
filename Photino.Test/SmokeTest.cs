@@ -1,0 +1,142 @@
+using System.Drawing;
+using System.Text;
+using System.Runtime.InteropServices;
+
+namespace Photino.NET;
+
+internal static class SmokeTest
+{
+    [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr Photino_GetCurrentWebMessageSource_v1();
+
+    [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong Photino_GetDocumentId_win32_v1(IntPtr hwnd);
+
+    [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern void Photino_SendDocumentMessage_win32_v1(IntPtr hwnd, ulong id, [MarshalAs(UnmanagedType.LPUTF8Str)] string message);
+
+    public static void Run()
+    {
+        const string message = "Photino round trip ✓";
+        const string page = """
+            <script>
+            window.external.receiveMessage(value => window.external.sendMessage(value));
+            window.onload = () => window.external.sendMessage("ready");
+            </script>
+            <iframe src="//other.test/frame.html"></iframe>
+            """;
+
+        var window = new PhotinoWindow()
+            .SetLogVerbosity(0)
+            .SetNotificationsEnabled(false)
+            .SetMinSize(320, 200).SetMinWidth(360)
+            .SetMaxSize(1280, 900).SetMaxHeight(800);
+        if (window.MinSize != new Point(360, 200) || window.MaxSize != new Point(1280, 800))
+            throw new InvalidOperationException("Updating one size limit changed the other dimension.");
+
+        var title = "Photino ✓";
+        window.SetTitle(title);
+        var scheme = PhotinoWindow.IsWindowsPlatform ? "http" : "photino-test";
+        window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
+        {
+            type = "text/html";
+            var uri = new Uri(url);
+            var html = uri.Host == "localhost" ? page : uri.AbsolutePath == "/frame.html"
+                ? "<script>if(window.external?.sendMessage)window.external.sendMessage('frame');else window.webkit?.messageHandlers.photinointerop?.postMessage('frame')</script>"
+                : "<script>window.external.receiveMessage(m=>window.external.sendMessage(m));window.external.sendMessage('navigated')</script>";
+            return new MemoryStream(Encoding.UTF8.GetBytes(html));
+        });
+        window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
+        {
+            type = null;
+            return null;
+        });
+
+        ulong initialDocument = 0;
+        bool staleDelivery = false;
+        bool received = false;
+        bool frameAccepted = false;
+        bool navigationVerified = false;
+        window.RegisterWebMessageReceivedHandler((_, value) =>
+        {
+            var source = Marshal.PtrToStringUTF8(Photino_GetCurrentWebMessageSource_v1());
+            Uri.TryCreate(source, UriKind.Absolute, out var sender);
+            if (value == "frame")
+                frameAccepted |= sender?.Host == "localhost";
+            else if (value == "navigated")
+            {
+                navigationVerified = sender?.Host == "other.test";
+                if (OperatingSystem.IsWindows())
+                {
+                    Photino_SendDocumentMessage_win32_v1(window.WindowHandle, initialDocument, "stale");
+                    Photino_SendDocumentMessage_win32_v1(window.WindowHandle,
+                        Photino_GetDocumentId_win32_v1(window.WindowHandle), "current");
+                }
+                else window.Close();
+            }
+            else if (value == "stale") staleDelivery = true;
+            else if (value == "current") window.Close();
+            else if (value == "ready")
+            {
+                if (OperatingSystem.IsWindows())
+                    initialDocument = Photino_GetDocumentId_win32_v1(window.WindowHandle);
+                window.SendWebMessage(message);
+            }
+            else
+            {
+                received = value == message && window.Title == title &&
+                    sender?.Scheme == scheme && sender.Host == "localhost";
+                if (!received) Console.Error.WriteLine($"Unexpected message source '{source}'.");
+                window.Load(new Uri($"{scheme}://other.test/next.html"));
+            }
+        });
+
+        using var timeout = new Timer(_ =>
+        {
+            Console.Error.WriteLine("Timed out waiting for the WebView message round trip.");
+            Environment.Exit(1);
+        }, null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
+        window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
+        if (!received || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
+            throw new InvalidOperationException("The WebView message or native window title did not round trip.");
+        if (OperatingSystem.IsWindows())
+        {
+            VerifyChildLifetime();
+            var invalid = new PhotinoWindow().Win32SetWebView2Path(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
+            try
+            {
+                invalid.LoadRawString("<p>Invalid runtime</p>").WaitForClose();
+                throw new InvalidOperationException("An invalid fixed runtime path should fail startup.");
+            }
+            catch (ApplicationException) { }
+            finally { new PhotinoWindow().Win32SetWebView2Path(string.Empty); }
+        }
+        Console.WriteLine("Photino desktop smoke test passed.");
+    }
+    private static void VerifyChildLifetime()
+    {
+        var root = new PhotinoWindow().SetNotificationsEnabled(false);
+        bool childReceived = false;
+        root.RegisterWindowCreatedHandler((_, _) =>
+        {
+            var child = new PhotinoWindow(root).SetNotificationsEnabled(false);
+            child.RegisterWebMessageReceivedHandler((_, _) =>
+            {
+                childReceived = true;
+                child.Close();
+                root.Close();
+            });
+            child.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
+        });
+        root.RegisterWebMessageReceivedHandler((_, _) => GC.Collect());
+        root.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
+        if (!childReceived) throw new InvalidOperationException("The child WebView callback was lost.");
+        try
+        {
+            root.Invoke(() => throw new InvalidOperationException("Dispatched after window destruction."));
+            throw new InvalidOperationException("Dispatch after shutdown succeeded.");
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+}

@@ -13,7 +13,7 @@ void AddFilters(GtkWidget* dialog, AutoString* filters, int filterCount)
         GtkFileFilter *filter = gtk_file_filter_new();
         char *name = strtok(filters[i], "|");
         gtk_file_filter_set_name(filter, name);
-        char *patterns = strtok(NULL, "|");
+        char *patterns = strtok(NULL, ";");
         while (patterns != NULL) {
             gtk_file_filter_add_pattern(filter, patterns);
             patterns = strtok(NULL, ";");
@@ -38,6 +38,8 @@ AutoString* ShowDialog(DialogType type, AutoString title, AutoString defaultPath
             action = GTK_FILE_CHOOSER_ACTION_SAVE;
             buttonText = "_Save";
             break;
+        default:
+            return nullptr;
     }
 
     GtkWidget* dialog = gtk_file_chooser_dialog_new(
@@ -74,8 +76,9 @@ AutoString* ShowDialog(DialogType type, AutoString title, AutoString defaultPath
         GSList* pathList = gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog));
         int count = g_slist_length(pathList);
         char** results = new char*[count];
-        for (int i = 0; i < count; i++) {
-            results[i] = g_strdup((char*)g_slist_nth_data(pathList, i));
+        int i = 0;
+        for (GSList* node = pathList; node; node = node->next) {
+            results[i++] = static_cast<char*>(node->data);
         }
         g_slist_free(pathList);
         *resultCount = count;
@@ -106,8 +109,10 @@ AutoString* PhotinoDialog::ShowOpenFolder(AutoString title, AutoString defaultPa
 AutoString PhotinoDialog::ShowSaveFile(AutoString title, AutoString defaultPath, AutoString* filters, int filterCount, AutoString defaultFileName)
 {
     char** result = ShowDialog(SaveFile, title, defaultPath, false, filters, filterCount, NULL, defaultFileName);
-    if (result != NULL) return result[0];
-    return NULL;
+    if (!result) return nullptr;
+    char* path = result[0];
+    delete[] result;
+    return path;
 }
 
 DialogResult PhotinoDialog::ShowMessage(AutoString title, AutoString text, DialogButtons buttons, DialogIcon icon)

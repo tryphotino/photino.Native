@@ -17,13 +17,14 @@
 
     NSInteger statusCode = dotNetResponse == NULL ? 404 : 200;
 
-    NSString* nsContentType = [[NSString stringWithUTF8String:contentType] autorelease];
+    NSString* nsContentType = contentType ? [NSString stringWithUTF8String:contentType] : nil;
 
-    NSDictionary* headers = @{ @"Content-Type" : nsContentType, @"Cache-Control": @"no-cache" };
+    NSDictionary* headers = @{ @"Content-Type" : (nsContentType ?: @"application/octet-stream"), @"Cache-Control": @"no-cache" };
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:statusCode HTTPVersion:nil headerFields:headers];
     [urlSchemeTask didReceiveResponse:response];
     [urlSchemeTask didReceiveData:[NSData dataWithBytes:dotNetResponse length:numBytes]];
     [urlSchemeTask didFinish];
+    [response release];
 
     free(dotNetResponse);
     free(contentType);

@@ -1,6 +1,7 @@
 #ifdef __linux__
 #include "Photino.h"
 #include "Photino.Dialog.h"
+#include <algorithm>
 #include <mutex>
 #include <condition_variable>
 #include <X11/Xlib.h>
@@ -35,11 +36,6 @@ struct InvokeWaitInfo
 	bool isCompleted;
 };
 
-struct InvokeJSWaitInfo
-{
-	bool isCompleted;
-};
-
 // window size or position changed
 gboolean on_configure_event(GtkWidget *widget, GdkEvent *event, gpointer self);
 gboolean on_window_state_event(GtkWidget *widget, GdkEventWindowState *event, gpointer self);
@@ -70,56 +66,11 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 		exit(0);
 	}
 
-	_windowTitle = new char[256];
-	if (initParams->Title != NULL)
-		strcpy(_windowTitle, initParams->Title);
-	else
-		_windowTitle[0] = 0;
-
-	_startUrl = NULL;
-	if (initParams->StartUrl != NULL)
-	{
-		_startUrl = new char[2048];
-		if (_startUrl == NULL)
-			exit(0);
-		strcpy(_startUrl, initParams->StartUrl);
-	}
-
-	_startString = NULL;
-	if (initParams->StartString != NULL)
-	{
-		_startString = new char[strlen(initParams->StartString) + 1];
-		if (_startString == NULL)
-			exit(0);
-		strcpy(_startString, initParams->StartString);
-	}
-
-	_temporaryFilesPath = NULL;
-	if (initParams->TemporaryFilesPath != NULL)
-	{
-		_temporaryFilesPath = new char[256];
-		if (_temporaryFilesPath == NULL)
-			exit(0);
-		strcpy(_temporaryFilesPath, initParams->TemporaryFilesPath);
-	}
-
-	_userAgent = NULL;
-	if (initParams->UserAgent != NULL)
-	{
-		_userAgent = new char[strlen(initParams->UserAgent) + 1];
-		if (_userAgent == NULL)
-			exit(0);
-		strcpy(_userAgent, initParams->UserAgent);
-	}
-
-	_browserControlInitParameters = NULL;
-	if (initParams->BrowserControlInitParameters != NULL)
-	{
-		_browserControlInitParameters = new char[strlen(initParams->BrowserControlInitParameters) + 1];
-		if (_browserControlInitParameters == NULL)
-			exit(0);
-		strcpy(_browserControlInitParameters, initParams->BrowserControlInitParameters);
-	}
+	_windowTitle = initParams->Title ? initParams->Title : "";
+	_startUrl = initParams->StartUrl ? initParams->StartUrl : "";
+	_startString = initParams->StartString ? initParams->StartString : "";
+	_userAgent = initParams->UserAgent ? initParams->UserAgent : "";
+	_browserControlInitParameters = initParams->BrowserControlInitParameters ? initParams->BrowserControlInitParameters : "";
 
 	_transparentEnabled = initParams->Transparent;
 	_contextMenuEnabled = initParams->ContextMenuEnabled;
@@ -157,11 +108,7 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 	for (int i = 0; i < 16; ++i)
 	{
 		if (initParams->CustomSchemeNames[i] != NULL)
-		{
-			char *name = new char[50];
-			strcpy(name, initParams->CustomSchemeNames[i]);
-			_customSchemeNames.push_back(name);
-		}
+			AddCustomSchemeName(initParams->CustomSchemeNames[i]);
 	}
 
 	_parent = initParams->ParentInstance;
@@ -195,7 +142,7 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 			gtk_window_move(GTK_WINDOW(_window), initParams->Left, initParams->Top);
 	}
 
-	SetTitle(_windowTitle);
+	SetTitle(_windowTitle.data());
 
 	if (initParams->Chromeless)
 		gtk_window_set_decorated(GTK_WINDOW(_window), false);
@@ -218,13 +165,11 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 	if (initParams->Topmost)
 		Photino::SetTopmost(true);
 
-	if (_parent == NULL)
-	{
-		g_signal_connect(G_OBJECT(_window), "destroy",
-						 G_CALLBACK(+[](GtkWidget *w, gpointer arg)
-									{ gtk_main_quit(); }),
-						 this);
-	}
+	g_signal_connect(_window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+		auto self = static_cast<Photino*>(data);
+		self->_window = nullptr;
+		if (self->_mainLoop) g_main_loop_quit(self->_mainLoop);
+	}), this);
 
 	// g_signal_connect(G_OBJECT(_window), "size-allocate",
 	//	G_CALLBACK(on_size_allocate),
@@ -273,7 +218,6 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 					 G_CALLBACK(on_permission_request),
 					 this);
 
-	Photino::AddCustomSchemeHandlers();
 
 	if (initParams->Transparent)
 		Photino::SetTransparentEnabled(true);
@@ -287,8 +231,9 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 
 Photino::~Photino()
 {
+	delete _dialog;
 	notify_uninit();
-	gtk_widget_destroy(_window);
+	if (_window) gtk_widget_destroy(_window);
 }
 
 void Photino::Center()
@@ -325,8 +270,8 @@ void Photino::Center()
 	gdk_monitor_get_geometry(m, &screen);
 
 	gtk_window_move(GTK_WINDOW(_window),
-					(screen.width - windowWidth) / 2,
-					(screen.height - windowHeight) / 2);
+					screen.x + (screen.width - windowWidth) / 2,
+					screen.y + (screen.height - windowHeight) / 2);
 }
 
 void Photino::ClearBrowserAutoFill()
@@ -373,7 +318,7 @@ void Photino::GetGrantBrowserPermissions(bool *grant)
 
 AutoString Photino::GetUserAgent()
 {
-	return this->_userAgent;
+	return _userAgent.empty() ? nullptr : _userAgent.data();
 }
 
 void Photino::GetMediaAutoplayEnabled(bool* enabled)
@@ -517,72 +462,11 @@ void Photino::Restore()
 	gtk_window_present(GTK_WINDOW(_window));
 }
 
-// From https://stackoverflow.com/a/33799784
-std::string escape_json(const std::string &s)
-{
-	std::ostringstream o;
-	for (auto c = s.cbegin(); c != s.cend(); c++)
-	{
-		switch (*c)
-		{
-		case '"':
-			o << "\\\"";
-			break;
-		case '\\':
-			o << "\\\\";
-			break;
-		case '\b':
-			o << "\\b";
-			break;
-		case '\f':
-			o << "\\f";
-			break;
-		case '\n':
-			o << "\\n";
-			break;
-		case '\r':
-			o << "\\r";
-			break;
-		case '\t':
-			o << "\\t";
-			break;
-		default:
-			if ('\x00' <= *c && *c <= '\x1f')
-			{
-				o << "\\u"
-				  << std::hex << std::setw(4) << std::setfill('0') << (int)*c;
-			}
-			else
-			{
-				o << *c;
-			}
-		}
-	}
-	return o.str();
-}
-
-static void webview_eval_finished(GObject *object, GAsyncResult *result, gpointer userdata)
-{
-	InvokeJSWaitInfo *waitInfo = (InvokeJSWaitInfo *)userdata;
-	waitInfo->isCompleted = true;
-}
-
 void Photino::SendWebMessage(AutoString message)
 {
-	std::string js;
-	js.append("__dispatchMessageCallback(\"");
-	js.append(escape_json(message));
-	js.append("\")");
-
-	InvokeJSWaitInfo invokeJsWaitInfo = {};
-
-	webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(_webview), js.c_str(), NULL, webview_eval_finished, &invokeJsWaitInfo);
-	// Todo: Replace deprecated webkit_web_view_run_javascript webkit_web_view_evaluate_javascript
-
-	while (!invokeJsWaitInfo.isCompleted)
-	{
-		g_main_context_iteration(NULL, TRUE);
-	}
+	std::string script = "__dispatchMessageCallback(" + json(std::string(message)).dump() + ")";
+	webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(_webview), script.c_str(), -1,
+		nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void Photino::SetContextMenuEnabled(bool enabled)
@@ -627,7 +511,6 @@ void Photino::SetMinimized(bool minimized)
 
 void Photino::SetMaximized(bool maximized)
 {
-	_isFullScreen = maximized;
 	if (maximized)
 		gtk_window_maximize(GTK_WINDOW(_window));
 	else
@@ -723,7 +606,11 @@ void Photino::ShowNotification(AutoString title, AutoString message)
 
 void Photino::WaitForExit()
 {
-	gtk_main();
+	if (!_window) return;
+	_mainLoop = g_main_loop_new(nullptr, FALSE);
+	g_main_loop_run(_mainLoop);
+	g_main_loop_unref(_mainLoop);
+	_mainLoop = nullptr;
 }
 
 // Callbacks
@@ -754,8 +641,8 @@ static gboolean invokeCallback(gpointer data)
 	{
 		std::lock_guard<std::mutex> guard(invokeLockMutex);
 		waitInfo->isCompleted = true;
+		waitInfo->completionNotifier.notify_one();
 	}
-	waitInfo->completionNotifier.notify_one();
 	return false;
 }
 
@@ -781,11 +668,29 @@ void HandleWebMessage(WebKitUserContentManager *contentManager, WebKitJavascript
 		AutoString str_value = jsc_value_to_string(jsValue);
 
 		WebMessageReceivedCallback callback = (WebMessageReceivedCallback)arg;
-		callback(str_value);
+		DeliverWebMessage(callback, str_value, nullptr);
 		g_free(str_value);
 	}
 
-	webkit_javascript_result_unref(jsResult);
+}
+
+// Only our isolated-world script can post to this channel. The browser supplies
+// the isolated document origin independently of the page-supplied payload.
+static void HandleMainFrameMessage(WebKitUserContentManager*, WebKitJavascriptResult* result, gpointer data)
+{
+	auto value = webkit_javascript_result_get_js_value(result);
+	if (!jsc_value_is_array(value)) return;
+	auto source = jsc_value_object_get_property_at_index(value, 0);
+	auto message = jsc_value_object_get_property_at_index(value, 1);
+	if (jsc_value_is_string(source) && jsc_value_is_string(message)) {
+		auto origin = jsc_value_to_string(source);
+		auto text = jsc_value_to_string(message);
+		DeliverWebMessage(reinterpret_cast<WebMessageReceivedCallback>(data), text, origin);
+		g_free(text);
+		g_free(origin);
+	}
+	g_object_unref(source);
+	g_object_unref(message);
 }
 
 void Photino::Show(bool isAlreadyShown)
@@ -797,6 +702,8 @@ void Photino::Show(bool isAlreadyShown)
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
 		_webview = webkit_web_view_new_with_user_content_manager(contentManager);
 
+		g_object_set_data(G_OBJECT(_webview), "photino-window", this);
+		AddCustomSchemeHandlers();
 		Photino::set_webkit_settings();
 
 		// this may or may not work
@@ -811,7 +718,7 @@ void Photino::Show(bool isAlreadyShown)
 			"};"
 			"window.external = {"
 			"	sendMessage: function(message) {"
-			"		window.webkit.messageHandlers.Photinointerop.postMessage(message);"
+			"		if (window === window.top) window.dispatchEvent(new CustomEvent('photino-host-message', {detail:message})); else window.webkit.messageHandlers.Photinointerop.postMessage(message);"
 			"	},"
 			"	receiveMessage: function(callback) {"
 			"		window.__receiveMessageCallbacks.push(callback);"
@@ -824,11 +731,24 @@ void Photino::Show(bool isAlreadyShown)
 		g_signal_connect(contentManager, "script-message-received::Photinointerop",
 						 G_CALLBACK(HandleWebMessage), (void *)_webMessageReceivedCallback);
 		webkit_user_content_manager_register_script_message_handler(contentManager, "Photinointerop");
+		const char* world = "PhotinoHost";
+		g_signal_connect(contentManager, "script-message-received::PhotinoMainFrame",
+			G_CALLBACK(HandleMainFrameMessage), (void*)_webMessageReceivedCallback);
+		webkit_user_content_manager_register_script_message_handler_in_world(contentManager, "PhotinoMainFrame", world);
+		auto relay = webkit_user_script_new_for_world(
+			"window.addEventListener('photino-host-message', e => {"
+			"if (e.target === window && typeof e.detail === 'string') "
+			"window.webkit.messageHandlers.PhotinoMainFrame.postMessage([window.origin, e.detail]);"
+			"});",
+			WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, world, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, relay);
+		webkit_user_script_unref(relay);
+		g_object_unref(contentManager);
 
-		if (_startUrl != NULL)
-			Photino::NavigateToUrl(_startUrl);
-		else if (_startString != NULL)
-			Photino::NavigateToString(_startString);
+		if (!_startUrl.empty())
+			Photino::NavigateToUrl(_startUrl.data());
+		else if (!_startString.empty())
+			Photino::NavigateToString(_startString.data());
 		else
 		{
 			GtkWidget *dialog = gtk_message_dialog_new(
@@ -867,8 +787,8 @@ void Photino::set_webkit_settings()
 		"enable_media_stream", _mediaStreamEnabled,								// default: FALSE
 		"enable_smooth_scrolling", _smoothScrollingEnabled, 					// default: TRUE
 		"javascript_can_access_clipboard", _javascriptClipboardAccessEnabled,	// default: FALSE
-		"media_playback_requires_user_gesture", _mediaAutoplayEnabled,			// default: FALSE
-		"user_agent", _userAgent,												// default: None
+		"media_playback_requires_user_gesture", !_mediaAutoplayEnabled,			// default: FALSE
+		"user_agent", _userAgent.empty() ? nullptr : _userAgent.c_str(),												// default: None
 		
 		// Other available settings for reference
 		// "default_charset", "iso-8859-1",										// default: iso-8859-1
@@ -916,7 +836,7 @@ void Photino::set_webkit_settings()
 		// "hardware_acceleration_policy", WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,	// default: WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
 		NULL); // NULL terminates the list
 
-	if (_browserControlInitParameters != NULL && strlen(_browserControlInitParameters) > 0)
+	if (!_browserControlInitParameters.empty())
 		Photino::set_webkit_customsettings(settings);		//if any custom init parameters were passed, set them now.
 
 	WebKitWebsiteDataManager* manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
@@ -926,6 +846,7 @@ void Photino::set_webkit_settings()
 		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
 	webkit_web_view_set_settings(WEBKIT_WEB_VIEW(_webview), settings);			//apply the settings to the webview
+	g_object_unref(settings);
 }
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
@@ -960,7 +881,7 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 		}
 		else if (value.is_number_float())
 		{
-            g_value_init(propertyValue, G_TYPE_BOOLEAN);
+            g_value_init(propertyValue, G_TYPE_DOUBLE);
             g_value_set_double(propertyValue, value.get<double>());
 		}
 		else
@@ -1051,27 +972,39 @@ gboolean on_webview_context_menu(WebKitWebView *web_view, GtkWidget *default_men
 
 gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest *request, gpointer user_data)
 {
-	//GtkWidget *dialog = gtk_message_dialog_new(
-	//	nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Permission Requested - Allowing!");
-	//gtk_dialog_run(GTK_DIALOG(dialog));
-	// gtk_widget_destroy(dialog);
-
+	bool grant;
+	static_cast<Photino*>(user_data)->GetGrantBrowserPermissions(&grant);
+	if (!grant) return FALSE;
 	webkit_permission_request_allow(request);
-	return FALSE;
+	return TRUE;
 }
 
-void HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointer user_data)
+void Photino::HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointer)
 {
-	WebResourceRequestedCallback webResourceRequestedCallback = (WebResourceRequestedCallback)user_data;
-
-	const gchar *uri = webkit_uri_scheme_request_get_uri(request);
-	int numBytes;
-	AutoString contentType;
-	void *dotNetResponse = webResourceRequestedCallback((AutoString)uri, &numBytes, &contentType);
-	GInputStream *stream = g_memory_input_stream_new_from_data(dotNetResponse, numBytes, NULL);
-	webkit_uri_scheme_request_finish(request, (GInputStream *)stream, -1, contentType);
+	auto view = webkit_uri_scheme_request_get_web_view(request);
+	auto window = static_cast<Photino*>(g_object_get_data(G_OBJECT(view), "photino-window"));
+	const char* scheme = webkit_uri_scheme_request_get_scheme(request);
+	int numBytes = 0;
+	AutoString contentType = nullptr;
+	void* dotNetResponse = nullptr;
+	if (window && window->_customSchemeCallback &&
+		std::find(window->_customSchemeNames.begin(), window->_customSchemeNames.end(), scheme) != window->_customSchemeNames.end())
+	{
+		auto uri = webkit_uri_scheme_request_get_uri(request);
+		dotNetResponse = window->_customSchemeCallback(const_cast<char*>(uri), &numBytes, &contentType);
+	}
+	if (!dotNetResponse)
+	{
+		GError *error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Resource not found");
+		webkit_uri_scheme_request_finish_error(request, error);
+		g_error_free(error);
+		free(contentType);
+		return;
+	}
+	GInputStream *stream = g_memory_input_stream_new_from_data(dotNetResponse, numBytes, free);
+	webkit_uri_scheme_request_finish(request, stream, numBytes, contentType);
 	g_object_unref(stream);
-	delete[] contentType;
+	free(contentType);
 }
 
 void Photino::AddCustomSchemeHandlers()
@@ -1079,8 +1012,10 @@ void Photino::AddCustomSchemeHandlers()
 	WebKitWebContext *context = webkit_web_context_get_default();
 	for (const auto &value : _customSchemeNames)
 	{
-		webkit_web_context_register_uri_scheme(
-			context, value, (WebKitURISchemeRequestCallback)HandleCustomSchemeRequest, (void *)_customSchemeCallback, NULL);
+		auto key = "photino-scheme-" + value;
+		if (g_object_get_data(G_OBJECT(context), key.c_str())) continue;
+		webkit_web_context_register_uri_scheme(context, value.c_str(), HandleCustomSchemeRequest, nullptr, nullptr);
+		g_object_set_data(G_OBJECT(context), key.c_str(), GINT_TO_POINTER(1));
 	}
 }
 

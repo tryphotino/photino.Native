@@ -16,6 +16,12 @@ namespace Photino.NET
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Contains("--smoke-test"))
+            {
+                SmokeTest.Run();
+                return;
+            }
+
             try
             {
                 FluentStyle();

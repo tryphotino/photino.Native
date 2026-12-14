@@ -19,16 +19,18 @@ all:
 
 windows: clean-x64 build-photino-windows
 
-mac-universal: clean-x64 build-photino-mac-universal
+mac-universal: build-photino-mac-universal
 
-linux-x64: clean-x64 install-linux-dependencies build-photino-linux-x64
-linux-arm64: clean-arm64 install-linux-dependencies build-photino-linux-arm64
+linux-x64: install-linux-dependencies
+	$(MAKE) build-photino-linux-x64
+linux-arm64: install-linux-dependencies
+	$(MAKE) build-photino-linux-arm64
 
 build-photino-windows:
 	# "build-photino-windows is not defined"
 
 build-photino-mac-universal:
-	cp $(SRC)/Exports.cpp $(SRC)/Exports.mm &&\
+	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).dylib\
 		  $(CFLAGS)\
 		  -arch x86_64\
@@ -45,31 +47,32 @@ build-photino-mac-universal:
 		  $(SRC)/Photino.Mac.NSWindowBorderless.mm\
 		  $(SRC)/Photino.Mac.Dialog.mm\
 		  $(SRC)/Photino.Mac.mm\
-		  $(SRC)/Exports.mm &&\
-	rm $(SRC)/Exports.mm
+		  -x objective-c++ $(SRC)/Exports.cpp
 
 install-linux-dependencies:
 	sudo apt-get update\
-	&& sudo apt-get install libgtk-3-dev libwebkit2gtk-4.1-dev libnotify4 libnotify-dev
+	&& sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libnotify4 libnotify-dev
 
 build-photino-linux-x64:
+	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).so\
 		  $(CFLAGS)\
 		  $(SRC)/Photino.Linux.Dialog.cpp\
 		  $(SRC)/Photino.Linux.cpp\
 		  $(SRC)/Exports.cpp\
-		  `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 libnotify`
+		  `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 libnotify x11`
 
 build-photino-linux-arm64:
+	mkdir -p $(DEST_PATH_ARM64)
 	$(CC) -o $(DEST_PATH_ARM64)/$(DEST_FILE).so\
 		  $(CFLAGS)\
 		  $(SRC)/Photino.Linux.Dialog.cpp\
 		  $(SRC)/Photino.Linux.cpp\
 		  $(SRC)/Exports.cpp\
-		  `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 libnotify`
+		  `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 libnotify x11`
 
 clean-x64:
-	rm -rf $(DEST_PATH_X64)/* & mkdir -p $(DEST_PATH_X64)
+	rm -rf $(DEST_PATH_X64)/* && mkdir -p $(DEST_PATH_X64)
 
 clean-arm64:
-	rm -rf $(DEST_PATH_ARM64)/* & mkdir -p $(DEST_PATH_ARM64)
+	rm -rf $(DEST_PATH_ARM64)/* && mkdir -p $(DEST_PATH_ARM64)
