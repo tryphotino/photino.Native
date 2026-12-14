@@ -1025,7 +1025,7 @@ void Photino::AttachWebView()
 
 						wil::com_ptr<ICoreWebView2Settings> Settings;
 						RETURN_IF_FAILED(_webviewWindow->get_Settings(&Settings));
-						Settings->put_AreHostObjectsAllowed(TRUE);
+						Settings->put_AreHostObjectsAllowed(FALSE);
 						Settings->put_IsScriptEnabled(TRUE);
 						Settings->put_AreDefaultScriptDialogsEnabled(TRUE);
 						Settings->put_IsWebMessageEnabled(TRUE);

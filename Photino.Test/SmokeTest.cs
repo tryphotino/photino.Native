@@ -7,9 +7,6 @@ namespace Photino.NET;
 internal static class SmokeTest
 {
     [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr Photino_GetCurrentWebMessageSource_v1();
-
-    [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl)]
     private static extern ulong Photino_GetDocumentId_win32_v1(IntPtr hwnd);
 
     [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -57,10 +54,12 @@ internal static class SmokeTest
         bool received = false;
         bool frameAccepted = false;
         bool navigationVerified = false;
-        window.RegisterWebMessageReceivedHandler((_, value) =>
+        bool legacyReceived = false;
+        window.RegisterWebMessageReceivedHandler((_, value) => legacyReceived |= value == message);
+        window.RegisterWebMessageReceivedWithOriginHandler((_, args) =>
         {
-            var source = Marshal.PtrToStringUTF8(Photino_GetCurrentWebMessageSource_v1());
-            Uri.TryCreate(source, UriKind.Absolute, out var sender);
+            var sender = args.Origin;
+            var value = args.Message;
             if (value == "frame")
                 frameAccepted |= sender?.Host == "localhost";
             else if (value == "navigated")
@@ -86,7 +85,7 @@ internal static class SmokeTest
             {
                 received = value == message && window.Title == title &&
                     sender?.Scheme == scheme && sender.Host == "localhost";
-                if (!received) Console.Error.WriteLine($"Unexpected message source '{source}'.");
+                if (!received) Console.Error.WriteLine($"Unexpected message source '{sender}'.");
                 window.Load(new Uri($"{scheme}://other.test/next.html"));
             }
         });
@@ -97,7 +96,7 @@ internal static class SmokeTest
             Environment.Exit(1);
         }, null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
         window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
-        if (!received || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
+        if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
         if (OperatingSystem.IsWindows())
         {
