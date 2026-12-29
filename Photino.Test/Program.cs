@@ -504,7 +504,8 @@ namespace Photino.NET
             }
             else if (string.Compare(message, "showMessage", true) == 0)
             {
-                var result = currentWindow.ShowMessage("Title", "Testing... 🤖");
+                // Run off the WebView2 message handler to avoid re-entrancy from the modal dialog's message loop
+                _ = Task.Run(() => currentWindow.ShowMessage("Title", "Testing... 🤖"));
             }
             else
                 throw new Exception($"Unknown message '{message}'");
