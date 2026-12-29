@@ -13,6 +13,9 @@ namespace Photino.NET
 
         private static PhotinoWindow mainWindow;
 
+        //Browser auto-fill does not work on pages loaded from file://, so load from https:// instead.
+        private static string TestPage => PhotinoWindow.IsWindowsPlatform ? "https://photino.test/main.html" : "wwwroot/main.html";
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -71,7 +74,7 @@ namespace Photino.NET
                 //.Load(new Uri("https://google.com"))
                 //.Load("https://duckduckgo.com/?t=ffab&q=user+agent+&ia=answer")
                 //.Load("https://localhost:8080/")
-                .Load("wwwroot/main.html")
+                .Load(TestPage)
                 //.Load("wwwroot/index.html")
                 //.LoadRawString("<h1>Hello Photino!</h1>")
 
@@ -103,7 +106,7 @@ namespace Photino.NET
                 //.Offset(new Point(150, 150))
                 //.Offset(250, 250)
                 .SetNotificationRegistrationId("8FDF1B15-3408-47A6-8EF5-2B0676B76277")  //Replaces the window title when registering toast notifications
-                .SetNotificationsEnabled(false)
+                .SetNotificationsEnabled(true)
 
                 //Browser settings
                 //.SetContextMenuEnabled(false)
@@ -123,8 +126,6 @@ namespace Photino.NET
                 //.SetTemporaryFilesPath(@"C:\Temp")
                 //.SetIgnoreCertificateErrorsEnabled(false)
 
-                .RegisterCustomSchemeHandler("app", AppCustomSchemeUsed)
-
                 .RegisterWindowCreatingHandler(WindowCreating)
                 .RegisterWindowCreatedHandler(WindowCreated)
                 .RegisterLocationChangedHandler(WindowLocationChanged)
@@ -136,6 +137,7 @@ namespace Photino.NET
 
                 .SetLogVerbosity(_logEvents ? 2 : 0);
 
+            RegisterTestSchemes(mainWindow);
             mainWindow.WaitForClose();
 
             Console.WriteLine("Done Blocking!");
@@ -157,7 +159,7 @@ namespace Photino.NET
             {
                 //StartUrl = "https://google.com",
                 //StartUrl = "https://duckduckgo.com/?t=ffab&q=user+agent+&ia=answer",
-                StartUrl = "wwwroot/main.html",
+                StartUrl = TestPage,
                 //StartString = "<h1>Hello Photino!</h1>",
 
                 //Window settings
@@ -221,17 +223,31 @@ namespace Photino.NET
                 LogVerbosity = _logEvents ? 2 : 0,
             };
 
-            //Can this be done with a property? 
-            mainWindow.RegisterCustomSchemeHandler("app", AppCustomSchemeUsed);
+            RegisterTestSchemes(mainWindow);
 
             mainWindow.WaitForClose();
 
             Console.WriteLine("Done Blocking!");
         }
 
+        private static void RegisterTestSchemes(PhotinoWindow window)
+        {
+            window.RegisterCustomSchemeHandler("app", AppCustomSchemeUsed);
+            if (PhotinoWindow.IsWindowsPlatform) window.RegisterCustomSchemeHandler("https", ServeTestPage);
+        }
 
+        private static Stream ServeTestPage(object _, string scheme, string url, out string contentType)
+        {
+            contentType = null;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host != "photino.test" || !uri.IsDefaultPort) return null;
 
-        //These are the event handlers I'm hooking up
+            // WebView2 saves form history on HTTPS. GET submissions reload the same page with a query string.
+            if (uri.AbsolutePath != "/main.html") return null;
+
+            contentType = "text/html; charset=utf-8";
+            return File.OpenRead(Path.Combine(AppContext.BaseDirectory, "wwwroot", "main.html"));
+        }
+
         private static Stream AppCustomSchemeUsed(object sender, string scheme, string url, out string contentType)
         {
             Log(sender, $"Custom scheme '{scheme}' was used.");
@@ -292,7 +308,7 @@ namespace Photino.NET
                 var x = CreateChildWindow(currentWindow)
                     .SetTitle($"Child Window {_windowNumber++}")
                     //.SetIconFile(iconFile)
-                    .Load("wwwroot/main.html")
+                    .Load(TestPage)
 
                     //.SetUseOsDefaultLocation(true)
                     //.SetHeight(600)
@@ -307,10 +323,9 @@ namespace Photino.NET
                     .RegisterWebMessageReceivedHandler(MessageReceivedFromWindow)
                     .RegisterWindowClosingHandler(WindowIsClosing)
 
-                    .RegisterCustomSchemeHandler("app", AppCustomSchemeUsed)
-
                     .SetLogVerbosity(_logEvents ? 2 : 0);
 
+                RegisterTestSchemes(x);
                 x.WaitForClose();
 
                 //x.Center();           //WaitForClose() is non-blocking for child windows
