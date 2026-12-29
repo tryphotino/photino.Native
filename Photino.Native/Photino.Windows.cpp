@@ -723,8 +723,10 @@ void Photino::SetContextMenuEnabled(bool enabled)
 {
 	_contextMenuEnabled = enabled;
 	wil::com_ptr<ICoreWebView2Settings> settings;
-	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)))
-		settings->put_AreDefaultContextMenusEnabled(enabled);
+	// WebView2 applies changes to these settings on the next top-level navigation.
+	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)) &&
+		SUCCEEDED(settings->put_AreDefaultContextMenusEnabled(enabled)))
+		_webviewWindow->Reload();
 }
 
 void Photino::SetZoomEnabled(bool enabled)
@@ -739,8 +741,9 @@ void Photino::SetDevToolsEnabled(bool enabled)
 {
 	_devToolsEnabled = enabled;
 	wil::com_ptr<ICoreWebView2Settings> settings;
-	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)))
-		settings->put_AreDevToolsEnabled(enabled);
+	if (_webviewWindow && SUCCEEDED(_webviewWindow->get_Settings(&settings)) &&
+		SUCCEEDED(settings->put_AreDevToolsEnabled(enabled)))
+		_webviewWindow->Reload();
 }
 
 void Photino::SetFullScreen(bool fullScreen)
@@ -1048,6 +1051,8 @@ void Photino::AttachWebView()
 						Settings->put_IsScriptEnabled(TRUE);
 						Settings->put_AreDefaultScriptDialogsEnabled(TRUE);
 						Settings->put_IsWebMessageEnabled(TRUE);
+						RETURN_IF_FAILED(Settings->put_AreDefaultContextMenusEnabled(_contextMenuEnabled));
+						RETURN_IF_FAILED(Settings->put_AreDevToolsEnabled(_devToolsEnabled));
 
 						EventRegistrationToken navigationToken, contentToken;
 						_webviewWindow->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -1148,14 +1153,8 @@ void Photino::AttachWebView()
 							return E_INVALIDARG;
 						}
 
-						if (_contextMenuEnabled == false)
-							SetContextMenuEnabled(false);
-
 						if (_zoomEnabled == false)
 							SetZoomEnabled(false);
-
-						if (_devToolsEnabled == false)
-							SetDevToolsEnabled(false);
 
 						if (_transparentEnabled == true)
 							SetTransparentEnabled(true);
