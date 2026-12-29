@@ -268,6 +268,16 @@ namespace Photino.NET
             return new MemoryStream(Encoding.UTF8.GetBytes(js));
         }
 
+        internal static PhotinoWindow CreateChildWindow(PhotinoWindow parent)
+        {
+            var child = new PhotinoWindow(parent).SetNotificationsEnabled(false).SetTemporaryFilesPath(parent.TemporaryFilesPath);
+
+            // WebView2 windows sharing a data folder must use matching browser arguments.
+            if (PhotinoWindow.IsWindowsPlatform) child.SetUserAgent(parent.UserAgent);
+
+            return child;
+        }
+
         private static async void MessageReceivedFromWindow(object sender, string message)
         {
             Log(sender, $"MessageReceivedFromWindow Callback Fired.");
@@ -279,7 +289,7 @@ namespace Photino.NET
                     ? "wwwroot/photino-logo.ico"
                     : "wwwroot/photino-logo.png";
 
-                var x = new PhotinoWindow(currentWindow)
+                var x = CreateChildWindow(currentWindow)
                     .SetTitle($"Child Window {_windowNumber++}")
                     //.SetIconFile(iconFile)
                     .Load("wwwroot/main.html")
@@ -299,7 +309,6 @@ namespace Photino.NET
 
                     .RegisterCustomSchemeHandler("app", AppCustomSchemeUsed)
 
-                    .SetTemporaryFilesPath(currentWindow.TemporaryFilesPath)
                     .SetLogVerbosity(_logEvents ? 2 : 0);
 
                 x.WaitForClose();

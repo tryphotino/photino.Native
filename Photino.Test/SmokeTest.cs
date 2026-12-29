@@ -24,6 +24,7 @@ internal static class SmokeTest
             """;
 
         var window = new PhotinoWindow()
+            .SetTemporaryFilesPath(SmokeProfile)
             .SetLogVerbosity(0)
             .SetNotificationsEnabled(false)
             .SetMinSize(320, 200).SetMinWidth(360)
@@ -119,6 +120,7 @@ internal static class SmokeTest
         var foreign = new Uri($"{scheme}://other.test/");
         int changes = 0;
         var window = new PhotinoWindow().SetNotificationsEnabled(false)
+            .SetTemporaryFilesPath(SmokeProfile)
             .RegisterWebObject(trusted, "counter", api =>
             {
                 api.Method("read", () => changes);
@@ -171,13 +173,19 @@ internal static class SmokeTest
             throw new InvalidOperationException("Origin-scoped web object calls failed.");
     }
 
+    private static string SmokeProfile => OperatingSystem.IsWindows() ? Path.Combine(AppContext.BaseDirectory, "Smoke.WebView2") : null;
+
     private static void VerifyChildLifetime()
     {
-        var root = new PhotinoWindow().SetNotificationsEnabled(false);
+        // Earlier tests use different WebView2 browser arguments.
+        var root = new PhotinoWindow()
+            .SetNotificationsEnabled(false)
+            .SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "ChildWindow.WebView2"))
+            .SetUserAgent("Custom Photino User Agent");
         bool childReceived = false;
-        root.RegisterWindowCreatedHandler((_, _) =>
+        root.RegisterWebMessageReceivedHandler((_, _) =>
         {
-            var child = new PhotinoWindow(root).SetNotificationsEnabled(false);
+            var child = Program.CreateChildWindow(root);
             child.RegisterWebMessageReceivedHandler((_, _) =>
             {
                 childReceived = true;
@@ -185,8 +193,8 @@ internal static class SmokeTest
                 root.Close();
             });
             child.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
+            GC.Collect();
         });
-        root.RegisterWebMessageReceivedHandler((_, _) => GC.Collect());
         root.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
         if (!childReceived) throw new InvalidOperationException("The child WebView callback was lost.");
         try
