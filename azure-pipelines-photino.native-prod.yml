@@ -5,9 +5,7 @@ trigger:
     - master
 
 variables:
-    major: 4
-    minor: 1
-    patch: $[counter(variables['minor'], 0)] #this will reset when we bump minor
+    releaseVersion: 5.0.0-alpha
     buildConfiguration: "Release"
 
 jobs:
@@ -235,7 +233,7 @@ jobs:
             displayName: "Create NuGet package"
             inputs:
                 workingDirectory: "$(Pipeline.Workspace)"
-                script: "nuget.exe pack Photino.Native.nuspec -Version $(major).$(minor).$(patch) -NonInteractive -Properties version=$(major).$(minor).$(patch)"
+                script: "nuget.exe pack Photino.Native.nuspec -Version $(releaseVersion) -NonInteractive -Properties version=$(releaseVersion)"
 
           # Uploads the NuGet package file to nuget.org
           # Important notes:
