@@ -94,6 +94,20 @@ void Photino::Register(HINSTANCE hInstance)
 	SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
+// Window sizes use 96-DPI units. Desktop coordinates and monitor rectangles stay in pixels.
+static int WindowPixels(int size, UINT dpi)
+{
+	if (size == INT_MAX) return INT_MAX;
+	const int pixels = MulDiv(size, dpi, USER_DEFAULT_SCREEN_DPI);
+	return pixels == -1 && size >= 0 ? INT_MAX : pixels;
+}
+
+static int InitialPixels(int requested, int actual, int minimum, int maximum, UINT dpi)
+{
+	const int pixels = requested == CW_USEDEFAULT ? actual : WindowPixels(requested, dpi);
+	return (std::max)(WindowPixels(minimum, dpi), (std::min)(pixels, WindowPixels(maximum, dpi)));
+}
+
 Photino::Photino(PhotinoInitParams* initParams)
 {
 	_windowTitle = ToUTF16String(initParams->Title);
@@ -190,11 +204,6 @@ Photino::Photino(PhotinoInitParams* initParams)
 		if (initParams->Width == CW_USEDEFAULT) initParams->Width = 800;
 	}
 
-	if (initParams->Height > initParams->MaxHeight) initParams->Height = initParams->MaxHeight;
-	if (initParams->Height < initParams->MinHeight && initParams->MinHeight > 0) initParams->Height = initParams->MinHeight;
-	if (initParams->Width > initParams->MaxWidth) initParams->Width = initParams->MaxWidth;
-	if (initParams->Width < initParams->MinWidth && initParams->MinWidth > 0) initParams->Width = initParams->MinWidth;
-
 	//Create the window
 	_hWnd = CreateWindowEx(
 		initParams->Transparent ? WS_EX_LAYERED : 0, //WS_EX_OVERLAPPEDWINDOW, //An optional extended window style.
@@ -213,6 +222,17 @@ Photino::Photino(PhotinoInitParams* initParams)
 	if (!_hWnd) {
 		_startupResult = HRESULT_FROM_WIN32(GetLastError());
 		return;
+	}
+	// Windows selects the initial monitor. Size the hidden window before registering callbacks.
+	if (!initParams->FullScreen)
+	{
+		const UINT dpi = GetDpiForWindow(_hWnd);
+		RECT bounds{};
+		GetWindowRect(_hWnd, &bounds);
+		const int width = InitialPixels(initParams->Width, bounds.right - bounds.left, _minWidth, _maxWidth, dpi);
+		const int height = InitialPixels(initParams->Height, bounds.bottom - bounds.top, _minHeight, _maxHeight, dpi);
+		if (width != bounds.right - bounds.left || height != bounds.bottom - bounds.top)
+			SetWindowPos(_hWnd, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 	hwndToPhotino[_hWnd] = this;
 
@@ -293,9 +313,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_DPICHANGED:
 	{
-		UINT dpiX = HIWORD(wParam);
-		UINT dpiY = LOWORD(wParam);
-
 		RECT* newWindowRect = (RECT*)lParam;
 
 		SetWindowPos(
@@ -421,15 +438,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		if (Photino == NULL)
 			return 0;
 
+		const UINT dpi = GetDpiForWindow(hwnd);
 		MINMAXINFO* mmi = (MINMAXINFO*)lParam;
 		if (Photino->_minWidth > 0)
-			mmi->ptMinTrackSize.x = Photino->_minWidth;
+			mmi->ptMinTrackSize.x = WindowPixels(Photino->_minWidth, dpi);
 		if (Photino->_minHeight > 0)
-			mmi->ptMinTrackSize.y = Photino->_minHeight;	
+			mmi->ptMinTrackSize.y = WindowPixels(Photino->_minHeight, dpi);
 		if (Photino->_maxWidth < INT_MAX)
-			mmi->ptMaxTrackSize.x = Photino->_maxWidth;
+			mmi->ptMaxTrackSize.x = WindowPixels(Photino->_maxWidth, dpi);
 		if (Photino->_maxHeight < INT_MAX)
-			mmi->ptMaxTrackSize.y = Photino->_maxHeight;
+			mmi->ptMaxTrackSize.y = WindowPixels(Photino->_maxHeight, dpi);
 		return 0;
 	}
 	case WM_SIZE:
@@ -526,6 +544,30 @@ void Photino::Center()
 	SetPosition(left, top);
 }
 
+void Photino::Focus()
+{
+	const HWND window = _hWnd;
+	if (!window || !IsWindow(window)) return;
+
+	if (IsIconic(window))
+		ShowWindow(window, SW_RESTORE);
+	else if (!IsWindowVisible(window))
+		ShowWindow(window, SW_SHOW);
+
+	// Windows may deny foreground activation. WM_ACTIVATE focuses the webview on success.
+	if (GetForegroundWindow() == window)
+		FocusWebView2();
+	else
+		SetForegroundWindow(window);
+}
+
+extern "C" __declspec(dllexport) void Photino_ShowStartupWarning(AutoString title, AutoString message)
+{
+	const auto caption = Photino::ToUTF16String(title);
+	const auto text = Photino::ToUTF16String(message);
+	MessageBoxW(nullptr, text.c_str(), caption.c_str(), MB_OK | MB_ICONWARNING);
+}
+
 void Photino::Close()
 {
 	PostMessage(_hWnd, WM_CLOSE, NULL, NULL);
@@ -544,9 +586,7 @@ void Photino::GetContextMenuEnabled(bool* enabled)
 
 void Photino::GetZoomEnabled(bool* enabled)
 {
-    ICoreWebView2Settings* settings;
-    HRESULT r = _webviewWindow->get_Settings(&settings);
-    settings->get_IsZoomControlEnabled((BOOL*)enabled);
+	*enabled = _zoomEnabled;
 }
 
 void Photino::GetDevToolsEnabled(bool* enabled)
@@ -651,8 +691,9 @@ void Photino::GetSize(int* width, int* height)
 {
 	RECT rect = {};
 	GetWindowRect(_hWnd, &rect);
-	if (width) *width = rect.right - rect.left;
-	if (height) *height = rect.bottom - rect.top;
+	const UINT dpi = GetDpiForWindow(_hWnd);
+	if (width) *width = MulDiv(rect.right - rect.left, USER_DEFAULT_SCREEN_DPI, dpi);
+	if (height) *height = MulDiv(rect.bottom - rect.top, USER_DEFAULT_SCREEN_DPI, dpi);
 }
 
 AutoString Photino::GetTitle()
@@ -727,12 +768,21 @@ void Photino::SetContextMenuEnabled(bool enabled)
 		settings->put_AreDefaultContextMenusEnabled(enabled);
 }
 
+static void ApplyZoomControls(const wil::com_ptr<ICoreWebView2Settings>& settings, bool enabled)
+{
+	settings->put_IsZoomControlEnabled(enabled);
+	auto gestures = settings.try_query<ICoreWebView2Settings5>();
+	if (gestures) gestures->put_IsPinchZoomEnabled(enabled);
+}
+
 void Photino::SetZoomEnabled(bool enabled)
 {
-    ICoreWebView2Settings* settings;
-    HRESULT r = _webviewWindow->get_Settings(&settings);
-    settings->put_IsZoomControlEnabled(enabled);
-    _webviewWindow->Reload();
+	_zoomEnabled = enabled;
+	wil::com_ptr<ICoreWebView2Settings> settings;
+	if (!_webviewWindow || FAILED(_webviewWindow->get_Settings(&settings))) return;
+	ApplyZoomControls(settings, enabled);
+	// WebView2 applies these controls on the next navigation.
+	_webviewWindow->Reload();
 }
 
 void Photino::SetDevToolsEnabled(bool enabled)
@@ -750,21 +800,6 @@ void Photino::SetFullScreen(bool fullScreen)
 	{
 		style |= WS_POPUP;
 		style &= (~WS_OVERLAPPEDWINDOW);
-
-		HMONITOR monitor = MonitorFromWindow(_hWnd, MONITOR_DEFAULTTONEAREST);
-		MONITORINFO monitorInfo = { sizeof(monitorInfo) };
-
-		if (GetMonitorInfoW(monitor, &monitorInfo)) 
-		{
-			RECT rc = monitorInfo.rcMonitor;
-			SetPosition(rc.left, rc.top);
-			SetSize(rc.right - rc.left, rc.bottom - rc.top);
-		}
-		else
-		{
-			SetPosition(0, 0);
-			SetSize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-		}
 	}
 	else
 	{
@@ -774,8 +809,13 @@ void Photino::SetFullScreen(bool fullScreen)
 	SetWindowLongPtr(_hWnd, GWL_STYLE, style);
 	if (fullScreen)
 	{
-		SetPosition(0, 0);
-		SetSize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+		MONITORINFO info = { sizeof(info) };
+		if (GetMonitorInfoW(MonitorFromWindow(_hWnd, MONITOR_DEFAULTTONEAREST), &info))
+		{
+			const RECT& rc = info.rcMonitor;
+			SetWindowPos(_hWnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+				SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+		}
 	}
 }
 
@@ -846,7 +886,8 @@ void Photino::SetResizable(bool resizable)
 
 void Photino::SetSize(int width, int height)
 {
-	SetWindowPos(_hWnd, HWND_TOP, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+	const UINT dpi = GetDpiForWindow(_hWnd);
+	SetWindowPos(_hWnd, HWND_TOP, 0, 0, WindowPixels(width, dpi), WindowPixels(height, dpi), SWP_NOMOVE | SWP_NOZORDER);
 }
 
 void Photino::SetTitle(AutoString title)
@@ -989,6 +1030,28 @@ HRESULT Photino::HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMes
 	return S_OK;
 }
 
+static HRESULT RegisterCustomSchemes(CoreWebView2EnvironmentOptions* options, const std::vector<std::wstring>& names)
+{
+	std::vector<ComPtr<ICoreWebView2CustomSchemeRegistration>> registrations;
+	std::vector<ICoreWebView2CustomSchemeRegistration*> pointers;
+	for (const auto& name : names)
+	{
+		// Built-in schemes can be intercepted but must not be registered as custom schemes.
+		if (name == L"http" || name == L"https" || name == L"file" || name == L"data" ||
+			name == L"about" || name == L"blob" || name == L"ws" || name == L"wss" || name == L"ftp")
+			continue;
+
+		auto registration = Make<CoreWebView2CustomSchemeRegistration>(name.c_str());
+		RETURN_HR_IF_NULL(E_OUTOFMEMORY, registration.Get());
+		RETURN_IF_FAILED(registration->put_HasAuthorityComponent(TRUE));
+		pointers.push_back(registration.Get());
+		registrations.push_back(registration);
+	}
+
+	if (pointers.empty()) return S_OK;
+	return options->SetCustomSchemeRegistrations(static_cast<UINT32>(pointers.size()), pointers.data());
+}
+
 void Photino::AttachWebView()
 {
 	PCWSTR runtimePath = _webview2RuntimePath.empty() ? nullptr : _webview2RuntimePath.c_str();
@@ -1023,6 +1086,13 @@ void Photino::AttachWebView()
 	if (startupString.length() > 0)
 		options->put_AdditionalBrowserArguments(startupString.c_str());
 
+	HRESULT schemeResult = RegisterCustomSchemes(options.Get(), _customSchemeNames);
+	if (FAILED(schemeResult))
+	{
+		FailStartup(schemeResult);
+		return;
+	}
+
 	HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(runtimePath, _temporaryFilesPath.empty() ? nullptr : _temporaryFilesPath.c_str(), options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
 			[this, alive = _alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
@@ -1048,6 +1118,7 @@ void Photino::AttachWebView()
 						Settings->put_IsScriptEnabled(TRUE);
 						Settings->put_AreDefaultScriptDialogsEnabled(TRUE);
 						Settings->put_IsWebMessageEnabled(TRUE);
+						ApplyZoomControls(Settings, _zoomEnabled);
 
 						EventRegistrationToken navigationToken, contentToken;
 						_webviewWindow->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -1150,9 +1221,6 @@ void Photino::AttachWebView()
 
 						if (_contextMenuEnabled == false)
 							SetContextMenuEnabled(false);
-
-						if (_zoomEnabled == false)
-							SetZoomEnabled(false);
 
 						if (_devToolsEnabled == false)
 							SetDevToolsEnabled(false);

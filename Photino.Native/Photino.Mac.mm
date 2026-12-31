@@ -15,10 +15,99 @@ using json = nlohmann::json;
 
 using namespace std;
 
+// AppKit has one main menu per application. Only replace items we installed.
+using PhotinoMenuAction = void (*)(const char*);
+
+@interface PhotinoCommandItem : NSMenuItem
+{
+@public
+    PhotinoMenuAction handler;
+}
+- (void)invokeCommand:(id)sender;
+@end
+
+@implementation PhotinoCommandItem
+- (void)invokeCommand:(id)sender
+{
+    if (handler && [self isEnabled])
+        handler([[self representedObject] UTF8String]);
+}
+@end
+
+static bool BuildPhotinoMenu(NSMenu* menu, NSArray* items, PhotinoMenuAction callback, bool root, NSUInteger depth)
+{
+    if (![items isKindOfClass:[NSArray class]] || depth > 32) return false;
+    for (NSDictionary* definition in items)
+    {
+        if (![definition isKindOfClass:[NSDictionary class]]) return false;
+        if ([definition[@"separator"] isEqual:@YES])
+        {
+            if (root) return false;
+            [menu addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
+
+        NSString* identifier = definition[@"id"];
+        NSString* title = definition[@"title"];
+        NSNumber* enabled = definition[@"enabled"];
+        NSArray* children = definition[@"items"];
+        if (![identifier isKindOfClass:[NSString class]] || ![identifier length] ||
+            ![title isKindOfClass:[NSString class]] || ![title length] ||
+            (enabled && ![enabled isKindOfClass:[NSNumber class]]) || (root && !children)) return false;
+
+        PhotinoCommandItem* item = [[[PhotinoCommandItem alloc] initWithTitle:title action:NULL keyEquivalent:@""] autorelease];
+        [item setRepresentedObject:identifier];
+        if (children)
+        {
+            NSMenu* submenu = [[[NSMenu alloc] initWithTitle:title] autorelease];
+            [submenu setAutoenablesItems:NO];
+            if (!BuildPhotinoMenu(submenu, children, callback, false, depth + 1)) return false;
+            [item setSubmenu:submenu];
+        }
+        else
+        {
+            if (!callback) return false;
+            item->handler = callback;
+            [item setTarget:item];
+            [item setAction:@selector(invokeCommand:)];
+        }
+        [item setEnabled:!enabled || [enabled boolValue]];
+        [menu addItem:item];
+    }
+    return true;
+}
+
+extern "C" int Photino_SetMenu_mac(const char* definition, PhotinoMenuAction callback)
+{
+    if (![NSThread isMainThread] || !definition) return 0;
+    @autoreleasepool {
+        NSMenu* main = [NSApp mainMenu];
+        if (!main) return 0;
+        NSData* data = [[NSString stringWithUTF8String:definition] dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data) return 0;
+        NSArray* items = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+        NSMenu* pending = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+        if (!BuildPhotinoMenu(pending, items, callback, true, 0)) return 0;
+
+        for (NSMenuItem* item in [[[main itemArray] copy] autorelease])
+            if ([item isKindOfClass:[PhotinoCommandItem class]]) [main removeItem:item];
+        for (NSMenuItem* item in [[[pending itemArray] copy] autorelease])
+        {
+            [pending removeItem:item];
+            [main addItem:item];
+        }
+        return 1;
+    }
+}
+
 //Creates an instance of the 'application' under which, all windows will run
 //Only called once!
 void Photino::Register()
 {
+    // Registration also runs for child windows. Keep the application menu and its commands.
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
     [NSAutoreleasePool new];
 
     AppDelegate *appDelegate = [[[AppDelegate alloc] init] autorelease];
@@ -195,6 +284,7 @@ Photino::Photino(PhotinoInitParams* initParams)
     windowDelegate->photino = this;
 
     _window.delegate = windowDelegate;
+    _window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     
     // Set Window options
     [_window setTitle:[NSString stringWithUTF8String:_windowTitle.c_str()]];
@@ -318,6 +408,33 @@ void Photino::ClearBrowserAutoFill()
     //TODO
 }
 
+void Photino::Focus()
+{
+    if (!_window || [[NSApp windows] indexOfObjectIdenticalTo:_window] == NSNotFound) return;
+    if ([_window isMiniaturized]) [_window deminiaturize:nil];
+    [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:_webview];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *))
+        [NSApp activate];
+    else
+#endif
+        [NSApp activateIgnoringOtherApps:YES];
+}
+
+extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
+{
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        NSAlert* alert = [[[NSAlert alloc] init] autorelease];
+        [alert setAlertStyle:NSAlertStyleWarning];
+        [alert setMessageText:[NSString stringWithUTF8String:title]];
+        [alert setInformativeText:[NSString stringWithUTF8String:message]];
+        [alert runModal];
+    }
+}
+
 void Photino::Close()
 {
     if (_chromeless)
@@ -399,7 +516,7 @@ void Photino::GetMediaStreamEnabled(bool* enabled)
 
 void Photino::GetFullScreen(bool* fullScreen)
 {
-    *fullScreen = ([_window.contentView isInFullScreenMode]);
+    *fullScreen = [(WindowDelegate *)_window.delegate fullScreenForWindow:_window];
 }
 
 void Photino::GetMaximized(bool* isMaximized)
@@ -597,10 +714,7 @@ void Photino::SetIconFile(AutoString filename)
 
 void Photino::SetFullScreen(bool fullScreen)
 {
-    if (fullScreen)
-        [_window.contentView enterFullScreenMode: [NSScreen mainScreen] withOptions: nil];
-    else
-        [_window.contentView exitFullScreenModeWithOptions: nil];
+    [(WindowDelegate *)_window.delegate setFullScreen:fullScreen forWindow:_window];
 }
 
 void Photino::SetMinimized(bool minimized)

@@ -341,6 +341,23 @@ void Photino::ClearBrowserAutoFill()
 	// TODO
 }
 
+void Photino::Focus()
+{
+	if (!_window) return;
+	gtk_window_present(GTK_WINDOW(_window));
+	if (_window && _webview) gtk_widget_grab_focus(_webview);
+}
+
+extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
+{
+	if (!gtk_init_check(nullptr, nullptr)) return;
+	auto dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
+		GTK_BUTTONS_OK, "%s", message);
+	gtk_window_set_title(GTK_WINDOW(dialog), title);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
 void Photino::Close()
 {
 	gtk_window_close(GTK_WINDOW(_window));
@@ -422,16 +439,14 @@ void Photino::GetMaximized(bool *isMaximized)
 {
 	//gboolean maximized = gtk_window_is_maximized(GTK_WINDOW(_window));  //this method doesn't work
 	//*isMaximized = maximized;
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMaximized = flags & GDK_WINDOW_STATE_MAXIMIZED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMaximized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_MAXIMIZED);
 }
 
 void Photino::GetMinimized(bool *isMinimized)
 {
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMinimized = flags & GDK_WINDOW_STATE_ICONIFIED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMinimized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
 void Photino::GetPosition(int *x, int *y)
@@ -480,9 +495,8 @@ AutoString Photino::GetTitle()
 void Photino::GetTopmost(bool *topmost)
 {
 	// TODO: This flag is not set in GDK3. WebKit does not support GTK5 yet.
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*topmost = flags & GDK_WINDOW_STATE_ABOVE;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*topmost = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ABOVE);
 
 	// char tmp1[FMT_BUF_SIZE];
 	// char tmp2[FMT_BUF_SIZE];
@@ -786,14 +800,17 @@ void Photino::Show(bool isAlreadyShown)
 		struct sigaction old_action;
 		sigaction(SIGCHLD, NULL, &old_action);
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
-		_webview = webkit_web_view_new_with_user_content_manager(contentManager);
+		// Give WebKit its acceleration policy before it initializes the view.
+		WebKitSettings* settings = create_webkit_settings();
+		_webview = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+			"user-content-manager", contentManager, "settings", settings, nullptr));
+		g_object_unref(settings);
 
 		g_object_set_data(G_OBJECT(_webview), "photino-window", this);
 		AddCustomSchemeHandlers();
-		Photino::set_webkit_settings();
-
-		// this may or may not work
-		// g_object_set(G_OBJECT(settings), "enable-auto-fill-form", TRUE, NULL);
+		auto manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
+		webkit_website_data_manager_set_tls_errors_policy(manager,
+			_ignoreCertificateErrorsEnabled ? WEBKIT_TLS_ERRORS_POLICY_IGNORE : WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
 		if (!_parent && !menuLayout)
 		{
@@ -830,6 +847,20 @@ void Photino::Show(bool isAlreadyShown)
 			WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
 		webkit_user_content_manager_add_script(contentManager, script);
 		webkit_user_script_unref(script);
+
+		// WebKitGTK can discard drags with no formats (WebKit bug 265857).
+		// Let page handlers supply data first. A private format avoids inserting text on drop.
+		const auto dragFallback = webkit_user_script_new(R"JS(
+			window.addEventListener("dragstart", event => {
+				const data = event.dataTransfer;
+				if (event.isTrusted && !event.defaultPrevented && data && data.types.length === 0 &&
+					event.target instanceof Element && event.target.draggable) {
+					data.setData("application/x-photino-drag", "1");
+				}
+			});
+		)JS", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, dragFallback);
+		webkit_user_script_unref(dragFallback);
 
 		g_signal_connect(contentManager, "script-message-received::Photinointerop",
 						 G_CALLBACK(HandleWebMessage), (void *)_webMessageReceivedCallback);
@@ -883,7 +914,7 @@ void Photino::Show(bool isAlreadyShown)
 	gtk_widget_show_all(_window);
 }
 
-void Photino::set_webkit_settings()
+WebKitSettings* Photino::create_webkit_settings()
 {
 	// Rely on webkit_settings_new_with_settings to set the default settings
 	// instead of using the webkit2gtk API to set the properties.
@@ -959,14 +990,7 @@ void Photino::set_webkit_settings()
 	if (!_browserControlInitParameters.empty())
 		Photino::set_webkit_customsettings(settings);		//if any custom init parameters were passed, set them now.
 
-	WebKitWebsiteDataManager* manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
-	if (_ignoreCertificateErrorsEnabled)
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_IGNORE);
-	else
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_FAIL);
-
-	webkit_web_view_set_settings(WEBKIT_WEB_VIEW(_webview), settings);			//apply the settings to the webview
-	g_object_unref(settings);
+	return settings;
 }
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
@@ -977,6 +1001,20 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 	{
 		json key = it.key();
 		json value = it.value();
+
+		if (value.is_string() && (it.key() == "hardware-acceleration-policy" || it.key() == "hardware_acceleration_policy"))
+		{
+			const auto& name = value.get_ref<const std::string&>();
+			auto policies = G_ENUM_CLASS(g_type_class_ref(WEBKIT_TYPE_HARDWARE_ACCELERATION_POLICY));
+			auto policy = g_enum_get_value_by_nick(policies, name.c_str());
+			if (!policy) policy = g_enum_get_value_by_name(policies, name.c_str());
+			if (policy)
+				webkit_settings_set_hardware_acceleration_policy(settings, static_cast<WebKitHardwareAccelerationPolicy>(policy->value));
+			else
+				g_warning("Unknown WebKit hardware acceleration policy: %s", name.c_str());
+			g_type_class_unref(policies);
+			continue;
+		}
 
 		// Use g_object_set_property to set the property on the settings object
 		// instead of relying on the webkit2gtk API to set the properties.

@@ -3,5 +3,16 @@
 ## 4.1.0
 
 - Added main-window menu support for `PhotinoMenu` with nested JSON commands, separators, disabled items and runtime updates (#42, #44).
+- macOS apps can add custom menus and nested commands while keeping standard editing and Quit actions. Opening a child window preserves the menu (#43).
+- Added a native startup warning for apps that opt into single-instance mode in Photino.NET (#111).
+- Added `Photino_Focus` to request window activation after returning from another application, restoring minimized windows without normalizing maximized ones (#158).
+- On Windows, explicit window sizes, resize events and size limits now use 96-DPI logical units. Remove manual DPI scaling of these values. Desktop positions remain in pixels (#153).
+- Disabling user zoom on Windows also disables pinch zoom on supported WebView2 runtimes (#153).
+- Linux now applies WebKit settings when creating the view. To request software rendering, set `BrowserControlInitParameters` to `{"hardware-acceleration-policy":"never"}` before opening the window (#141).
+- On Linux, draggable elements can now be dropped even when the app keeps drag state in memory and supplies no browser drag data (#152).
+- Added a Windows `--message-stress` test to exercise concurrent dispatch and track host memory across 100,000 WebView2 message round trips (#171).
+- Windows can now load pages such as `app://localhost/index.html` through custom scheme handlers registered before window creation (#173).
+- On macOS, fullscreen now uses the window’s own display and tracks changes made through system controls so the app can exit fullscreen (#182).
+- On Linux, maximized, minimized, and topmost queries now return false when no native window is available (#175).
 - Restored Country field autofill in the Windows test app by serving the local page through a virtual HTTPS origin.
 - Fixed the Windows test app’s Child Window button so the child stays open when the parent uses a custom user agent.
