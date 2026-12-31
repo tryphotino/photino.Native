@@ -195,6 +195,7 @@ Photino::Photino(PhotinoInitParams* initParams)
     windowDelegate->photino = this;
 
     _window.delegate = windowDelegate;
+    _window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     
     // Set Window options
     [_window setTitle:[NSString stringWithUTF8String:_windowTitle.c_str()]];
@@ -413,7 +414,7 @@ void Photino::GetMediaStreamEnabled(bool* enabled)
 
 void Photino::GetFullScreen(bool* fullScreen)
 {
-    *fullScreen = ([_window.contentView isInFullScreenMode]);
+    *fullScreen = [(WindowDelegate *)_window.delegate fullScreenForWindow:_window];
 }
 
 void Photino::GetMaximized(bool* isMaximized)
@@ -611,10 +612,7 @@ void Photino::SetIconFile(AutoString filename)
 
 void Photino::SetFullScreen(bool fullScreen)
 {
-    if (fullScreen)
-        [_window.contentView enterFullScreenMode: [NSScreen mainScreen] withOptions: nil];
-    else
-        [_window.contentView exitFullScreenModeWithOptions: nil];
+    [(WindowDelegate *)_window.delegate setFullScreen:fullScreen forWindow:_window];
 }
 
 void Photino::SetMinimized(bool minimized)
