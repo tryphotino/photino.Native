@@ -19,6 +19,12 @@ namespace Photino.NET
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Contains("--message-stress"))
+            {
+                SmokeTest.RunMessageStress();
+                return;
+            }
+
             if (args.Contains("--smoke-test"))
             {
                 SmokeTest.Run();

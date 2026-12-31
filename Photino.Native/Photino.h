@@ -240,7 +240,7 @@ public:
 	int _maxWidth;
 	int _maxHeight;
 #elif __linux__
-	void set_webkit_settings();
+	WebKitSettings* create_webkit_settings();
 	void set_webkit_customsettings(WebKitSettings* settings);
 	GtkWidget *_window;
 	int _lastHeight = 0;
@@ -262,6 +262,7 @@ public:
 
 	void Center();
 	void ClearBrowserAutoFill();
+	void Focus();
 	void Close();
 
 	void GetTransparentEnabled(bool *enabled);

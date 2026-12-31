@@ -11,7 +11,7 @@
 #include <iomanip>
 #include <libnotify/notify.h>
 #include <dlfcn.h>	//for dynamically calling functions from shared libraries
-#include "json.hpp"
+#include "Photino.Menu.h"
 using json = nlohmann::json;
 
 /* --- PRINTF_BINARY_FORMAT macro's --- */
@@ -26,6 +26,68 @@ using json = nlohmann::json;
 //     return s;
 // }
 /* --- end macro --- */
+
+namespace
+{
+	thread_local GtkWidget* menuLayout = nullptr;
+	thread_local GtkWidget* menuBar = nullptr;
+	thread_local PhotinoMenus::Callback menuCallback = nullptr;
+
+	void ActivateMenuItem(GtkMenuItem* item, gpointer data)
+	{
+		if (!menuCallback || !gtk_widget_is_sensitive(GTK_WIDGET(item))) return;
+		// A command can replace the entire menu, including this item's data.
+		const std::string id(static_cast<const char*>(data));
+		menuCallback(id.c_str());
+	}
+
+	void AppendItems(GtkWidget* menu, const std::vector<PhotinoMenus::Item>& items)
+	{
+		for (const auto& item : items)
+		{
+			if (item.separator)
+			{
+				gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+				continue;
+			}
+			auto entry = gtk_menu_item_new_with_label(item.title.c_str());
+			gtk_widget_set_sensitive(entry, item.enabled);
+			if (item.submenu)
+			{
+				auto submenu = gtk_menu_new();
+				AppendItems(submenu, item.children);
+				gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), submenu);
+			}
+			else
+			{
+				g_signal_connect_data(entry, "activate", G_CALLBACK(ActivateMenuItem), g_strdup(item.id.c_str()),
+					[](gpointer data, GClosure*) { g_free(data); }, GConnectFlags(0));
+			}
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
+		}
+	}
+}
+
+extern "C" int Photino_SetMenu(const char* definition, PhotinoMenus::Callback callback)
+{
+	if (!menuLayout) return 0;
+	std::vector<PhotinoMenus::Item> items;
+	if (!PhotinoMenus::Parse(definition, items) || (!items.empty() && !callback)) return 0;
+
+	GtkWidget* next = nullptr;
+	if (!items.empty())
+	{
+		next = gtk_menu_bar_new();
+		AppendItems(next, items);
+		gtk_box_pack_start(GTK_BOX(menuLayout), next, FALSE, FALSE, 0);
+		gtk_box_reorder_child(GTK_BOX(menuLayout), next, 0);
+	}
+	if (menuBar) gtk_widget_destroy(menuBar);
+	menuBar = next;
+	menuCallback = next ? callback : nullptr;
+	if (next) gtk_widget_show_all(next);
+	return 1;
+}
 
 std::mutex invokeLockMutex;
 
@@ -279,6 +341,23 @@ void Photino::ClearBrowserAutoFill()
 	// TODO
 }
 
+void Photino::Focus()
+{
+	if (!_window) return;
+	gtk_window_present(GTK_WINDOW(_window));
+	if (_window && _webview) gtk_widget_grab_focus(_webview);
+}
+
+extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
+{
+	if (!gtk_init_check(nullptr, nullptr)) return;
+	auto dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
+		GTK_BUTTONS_OK, "%s", message);
+	gtk_window_set_title(GTK_WINDOW(dialog), title);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
 void Photino::Close()
 {
 	gtk_window_close(GTK_WINDOW(_window));
@@ -360,16 +439,14 @@ void Photino::GetMaximized(bool *isMaximized)
 {
 	//gboolean maximized = gtk_window_is_maximized(GTK_WINDOW(_window));  //this method doesn't work
 	//*isMaximized = maximized;
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMaximized = flags & GDK_WINDOW_STATE_MAXIMIZED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMaximized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_MAXIMIZED);
 }
 
 void Photino::GetMinimized(bool *isMinimized)
 {
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMinimized = flags & GDK_WINDOW_STATE_ICONIFIED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMinimized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
 void Photino::GetPosition(int *x, int *y)
@@ -418,9 +495,8 @@ AutoString Photino::GetTitle()
 void Photino::GetTopmost(bool *topmost)
 {
 	// TODO: This flag is not set in GDK3. WebKit does not support GTK5 yet.
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*topmost = flags & GDK_WINDOW_STATE_ABOVE;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*topmost = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ABOVE);
 
 	// char tmp1[FMT_BUF_SIZE];
 	// char tmp2[FMT_BUF_SIZE];
@@ -724,16 +800,33 @@ void Photino::Show(bool isAlreadyShown)
 		struct sigaction old_action;
 		sigaction(SIGCHLD, NULL, &old_action);
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
-		_webview = webkit_web_view_new_with_user_content_manager(contentManager);
+		// Give WebKit its acceleration policy before it initializes the view.
+		WebKitSettings* settings = create_webkit_settings();
+		_webview = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+			"user-content-manager", contentManager, "settings", settings, nullptr));
+		g_object_unref(settings);
 
 		g_object_set_data(G_OBJECT(_webview), "photino-window", this);
 		AddCustomSchemeHandlers();
-		Photino::set_webkit_settings();
+		auto manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
+		webkit_website_data_manager_set_tls_errors_policy(manager,
+			_ignoreCertificateErrorsEnabled ? WEBKIT_TLS_ERRORS_POLICY_IGNORE : WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
-		// this may or may not work
-		// g_object_set(G_OBJECT(settings), "enable-auto-fill-form", TRUE, NULL);
-
-		gtk_container_add(GTK_CONTAINER(_window), _webview);
+		if (!_parent && !menuLayout)
+		{
+			menuLayout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+			gtk_container_add(GTK_CONTAINER(_window), menuLayout);
+			gtk_box_pack_start(GTK_BOX(menuLayout), _webview, TRUE, TRUE, 0);
+			g_signal_connect(menuLayout, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) {
+				auto callback = menuCallback;
+				menuLayout = nullptr;
+				menuBar = nullptr;
+				menuCallback = nullptr;
+				if (callback) callback(nullptr);
+			}), nullptr);
+		}
+		else
+			gtk_container_add(GTK_CONTAINER(_window), _webview);
 		
 		WebKitUserScript *script = webkit_user_script_new(
 			"window.__receiveMessageCallbacks = [];"
@@ -754,6 +847,20 @@ void Photino::Show(bool isAlreadyShown)
 			WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
 		webkit_user_content_manager_add_script(contentManager, script);
 		webkit_user_script_unref(script);
+
+		// WebKitGTK can discard drags with no formats (WebKit bug 265857).
+		// Let page handlers supply data first. A private format avoids inserting text on drop.
+		const auto dragFallback = webkit_user_script_new(R"JS(
+			window.addEventListener("dragstart", event => {
+				const data = event.dataTransfer;
+				if (event.isTrusted && !event.defaultPrevented && data && data.types.length === 0 &&
+					event.target instanceof Element && event.target.draggable) {
+					data.setData("application/x-photino-drag", "1");
+				}
+			});
+		)JS", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, dragFallback);
+		webkit_user_script_unref(dragFallback);
 
 		g_signal_connect(contentManager, "script-message-received::Photinointerop",
 						 G_CALLBACK(HandleWebMessage), (void *)_webMessageReceivedCallback);
@@ -807,7 +914,7 @@ void Photino::Show(bool isAlreadyShown)
 	gtk_widget_show_all(_window);
 }
 
-void Photino::set_webkit_settings()
+WebKitSettings* Photino::create_webkit_settings()
 {
 	// Rely on webkit_settings_new_with_settings to set the default settings
 	// instead of using the webkit2gtk API to set the properties.
@@ -883,14 +990,7 @@ void Photino::set_webkit_settings()
 	if (!_browserControlInitParameters.empty())
 		Photino::set_webkit_customsettings(settings);		//if any custom init parameters were passed, set them now.
 
-	WebKitWebsiteDataManager* manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
-	if (_ignoreCertificateErrorsEnabled)
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_IGNORE);
-	else
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_FAIL);
-
-	webkit_web_view_set_settings(WEBKIT_WEB_VIEW(_webview), settings);			//apply the settings to the webview
-	g_object_unref(settings);
+	return settings;
 }
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
@@ -901,6 +1001,20 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 	{
 		json key = it.key();
 		json value = it.value();
+
+		if (value.is_string() && (it.key() == "hardware-acceleration-policy" || it.key() == "hardware_acceleration_policy"))
+		{
+			const auto& name = value.get_ref<const std::string&>();
+			auto policies = G_ENUM_CLASS(g_type_class_ref(WEBKIT_TYPE_HARDWARE_ACCELERATION_POLICY));
+			auto policy = g_enum_get_value_by_nick(policies, name.c_str());
+			if (!policy) policy = g_enum_get_value_by_name(policies, name.c_str());
+			if (policy)
+				webkit_settings_set_hardware_acceleration_policy(settings, static_cast<WebKitHardwareAccelerationPolicy>(policy->value));
+			else
+				g_warning("Unknown WebKit hardware acceleration policy: %s", name.c_str());
+			g_type_class_unref(policies);
+			continue;
+		}
 
 		// Use g_object_set_property to set the property on the settings object
 		// instead of relying on the webkit2gtk API to set the properties.
