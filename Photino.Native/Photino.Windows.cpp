@@ -1441,33 +1441,37 @@ void Photino::NotifyWebView2WindowMove()
 
 void Photino::ClearBrowserAutoFill()
 {
-	if (!_webviewWindow)
-		return;
+    BeginClearBrowserAutoFill(nullptr);
+}
 
-	auto webview15 = _webviewWindow.try_query<ICoreWebView2_15>();
-	if (webview15)
-	{
-		wil::com_ptr<ICoreWebView2Profile> profile;
-		webview15->get_Profile(&profile);
-		auto profile2 = profile.try_query<ICoreWebView2Profile2>();
+HRESULT Photino::BeginClearBrowserAutoFill(AutoFillCompletion completion)
+{
+    if (!_webviewWindow) return E_PENDING;
+    auto webview = _webviewWindow.try_query<ICoreWebView2_15>();
+    if (!webview) return E_NOINTERFACE;
 
-		if (profile2)
-		{
-			COREWEBVIEW2_BROWSING_DATA_KINDS dataKinds =
-				(COREWEBVIEW2_BROWSING_DATA_KINDS)
-				(COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL |
-					COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE);
+    wil::com_ptr<ICoreWebView2Profile> profile;
+    RETURN_IF_FAILED(webview->get_Profile(&profile));
+    RETURN_HR_IF_NULL(E_POINTER, profile.get());
+    auto profile2 = profile.try_query<ICoreWebView2Profile2>();
+    if (!profile2) return E_NOINTERFACE;
 
-			profile2->ClearBrowsingData(
-				dataKinds,
-				Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
-					[this](HRESULT error)
-					-> HRESULT {
-						return S_OK;
-					})
-				.Get());
-		}
-	}
+    auto kinds = static_cast<COREWEBVIEW2_BROWSING_DATA_KINDS>(
+        COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE);
+    auto handler = Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+        [alive = _alive, completion](HRESULT result) -> HRESULT {
+            if (*alive && completion) completion(result);
+            return S_OK;
+        });
+    RETURN_HR_IF_NULL(E_OUTOFMEMORY, handler.Get());
+    return profile2->ClearBrowsingData(kinds, handler.Get());
+}
+
+extern "C" __declspec(dllexport) HRESULT Photino_ClearBrowserAutoFill_win32_v1(Photino* instance, Photino::AutoFillCompletion completion)
+{
+    if (!instance || !completion) return E_INVALIDARG;
+    return instance->BeginClearBrowserAutoFill(completion);
 }
 
 void Photino::SetWebView2RuntimePath(AutoString pathToWebView2)

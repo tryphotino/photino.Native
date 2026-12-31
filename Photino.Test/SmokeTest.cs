@@ -312,6 +312,7 @@ internal static class SmokeTest
         VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
         {
+            VerifyAutoFillCompletion();
             VerifyChildStartupFailure();
             var invalid = new PhotinoWindow().Win32SetWebView2Path(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
             try
@@ -352,6 +353,7 @@ internal static class SmokeTest
         int changes = 0;
         var window = new PhotinoWindow().SetNotificationsEnabled(false)
             .SetTemporaryFilesPath(SmokeProfile)
+            .SetIgnoreCertificateErrorsEnabled(OperatingSystem.IsLinux())
             .RegisterWebObject(trusted, "counter", api =>
             {
                 api.Method("read", () => changes);
@@ -405,6 +407,20 @@ internal static class SmokeTest
     }
 
     private static string SmokeProfile => OperatingSystem.IsWindows() ? Path.Combine(AppContext.BaseDirectory, "Smoke.WebView2") : null;
+
+    private static void VerifyAutoFillCompletion()
+    {
+        var window = new PhotinoWindow().SetNotificationsEnabled(false)
+            .SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "AutofillSmoke.WebView2"));
+        Task clear = null;
+        window.WebMessageReceived += (_, _) =>
+        {
+            clear = window.ClearBrowserAutoFillAsync();
+            _ = clear.ContinueWith(_ => window.Close(), TaskScheduler.Default);
+        };
+        window.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
+        if (clear?.IsCompletedSuccessfully != true) throw new InvalidOperationException("WebView2 did not complete autofill clearing.", clear?.Exception);
+    }
 
     private static void VerifyChildStartupFailure()
     {

@@ -53,6 +53,13 @@ install-linux-dependencies:
 	sudo apt-get update\
 	&& sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libnotify4 libnotify-dev
 
+# Run in a desktop session with the same WebKit dependencies as the Linux build.
+.PHONY: test-linux-context
+test-linux-context:
+	@set -e; binary=$$(mktemp); trap 'rm -f "$$binary"' EXIT; \
+		$(CC) -std=c++20 Photino.Test/LinuxContextTest.cpp -o "$$binary" `pkg-config --cflags --libs webkit2gtk-4.1`; \
+		"$$binary"
+
 build-photino-linux-x64:
 	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).so\

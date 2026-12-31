@@ -257,6 +257,8 @@ public:
 	uint64_t DocumentId() const { return _documentId; }
 	HRESULT StartupResult() const { return _startupResult; }
 	void FailStartup(HRESULT error);
+	using AutoFillCompletion = void (__cdecl *)(HRESULT);
+	HRESULT BeginClearBrowserAutoFill(AutoFillCompletion completion);
 	void RefitContent();
 	void FocusWebView2();
 	void NotifyWebView2WindowMove();

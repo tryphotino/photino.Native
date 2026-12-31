@@ -2,6 +2,9 @@
 
 ## 5.0.0-alpha.3
 
+- Linux windows that ignore certificate errors now use a separate WebKit context so other windows keep their certificate policy.
+- Windows reports WebView2 autofill clearing results through a new optional native entry point. The existing entry point remains available.
+
 - Windows file and folder selections now return no paths if any selected path cannot be retrieved. Linux parses file filters without changing the caller’s strings.
 - Added regression coverage for partial dialog results, late scheme registration and Windows child startup errors.
 

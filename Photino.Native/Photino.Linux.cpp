@@ -1,6 +1,7 @@
 #ifdef __linux__
 #include "Photino.h"
 #include "Photino.Dialog.h"
+#include "Photino.Linux.Context.h"
 #include <algorithm>
 #include <mutex>
 #include <stdexcept>
@@ -786,18 +787,16 @@ void Photino::Show(bool isAlreadyShown)
 	if (!_webview)
 	{
 		WebKitSettings* settings = create_webkit_settings();
+		auto context = PhotinoWebContext(_ignoreCertificateErrorsEnabled);
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
 		struct sigaction old_action{};
 		const bool restoreSignal = sigaction(SIGCHLD, nullptr, &old_action) == 0;
 		_webview = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-			"user-content-manager", contentManager, "settings", settings, nullptr));
+			"web-context", context, "user-content-manager", contentManager, "settings", settings, nullptr));
 		g_object_unref(settings);
 
 		g_object_set_data(G_OBJECT(_webview), "photino-window", this);
 		AddCustomSchemeHandlers();
-		auto manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
-		webkit_website_data_manager_set_tls_errors_policy(manager,
-			_ignoreCertificateErrorsEnabled ? WEBKIT_TLS_ERRORS_POLICY_IGNORE : WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
 		if (!_parent && !menuLayout)
 		{
@@ -1126,7 +1125,7 @@ void Photino::HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointe
 
 void Photino::AddCustomSchemeHandlers()
 {
-	WebKitWebContext *context = webkit_web_context_get_default();
+	WebKitWebContext *context = webkit_web_view_get_context(WEBKIT_WEB_VIEW(_webview));
 	for (const auto &value : _customSchemeNames)
 	{
 		auto key = "photino-scheme-" + value;
