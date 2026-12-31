@@ -11,8 +11,32 @@
     -->
 
     <script>
-        //This code fires when .NET calls SendWebMessage
-        window.external.receiveMessage(message => alert(message));
+        window.external.receiveMessage(message => {
+            if (message === 'window-icon|test-check' || message === 'window-icon|photino-logo') {
+                const icon = message.split('|')[1];
+                document.getElementById('iconPreview').src = icon + '.png';
+                document.getElementById('iconName').textContent = icon === 'test-check' ? 'Green check' : 'Photino logo';
+                return;
+            }
+
+            if (typeof message !== 'string' || !message.startsWith('browser-settings|')) {
+                alert(message);
+                return;
+            }
+
+            const [, contextMenu, devTools] = message.split('|');
+            showSetting('contextMenu', 'Context Menu', contextMenu === 'True');
+            showSetting('devTools', 'Dev Tools', devTools === 'True');
+        });
+
+        function showSetting(id, label, enabled) {
+            const button = document.getElementById(id);
+            button.textContent = label + (enabled ? ' (on)' : ' (off)');
+            button.setAttribute('aria-pressed', String(enabled));
+        }
+
+        // WebView2 reloads the document when either setting changes.
+        window.addEventListener('load', () => window.external.sendMessage('browser-settings'));
 
         function OpenChildWindow() {
             window.external.sendMessage('child-window');
@@ -270,7 +294,10 @@
 <body>
     <h1 id="Title">Test Bench</h1>
     <b>Window</b><br>
-    <button onclick="SetIconFile()">Icon</button>
+    <button onclick="SetIconFile()" title="Switch the window icon">
+        <img id="iconPreview" src="photino-logo.png" width="24" height="24" style="vertical-align:middle" alt="">
+        Icon · <span id="iconName" aria-live="polite">Photino logo</span>
+    </button>
     <button onclick="SetTitle()">Title</button>
     <button onclick="Center()">Center</button>
     <button onclick="SetPosition()">Position</button>
@@ -283,6 +310,10 @@
     <button onclick="Minimize()">Minimize</button>
     <button onclick="Maximize()">Maximize</button>
     <button onclick="SetResizable()">Resizable</button>
+    <button onclick="window.external.sendMessage('width-down')">Width −</button>
+    <button onclick="window.external.sendMessage('width-up')">Width +</button>
+    <button onclick="window.external.sendMessage('height-down')">Height −</button>
+    <button onclick="window.external.sendMessage('height-up')">Height +</button>
     <button onclick="SetSizeUp()">Size Up</button>
     <button onclick="SetSizeDown()">Size Down</button>
     <button onclick="SetMinSize()">Set Min Size</button>
@@ -291,8 +322,9 @@
     <b>Browser</b><br>
     <button onclick="ZoomIn()">Zoom In</button>
     <button onclick="ZoomOut()">Zoom Out</button>
-    <button onclick="SetContextMenuEnabled()">Context Menu</button>
-    <button onclick="SetDevToolsEnabled()">Dev Tools</button>
+    <button id="contextMenu" onclick="SetContextMenuEnabled()">Context Menu</button>
+    <button id="devTools" onclick="SetDevToolsEnabled()">Dev Tools</button>
+    <small>Right-click to test the context menu. On Windows, press F12 to open DevTools when enabled.</small>
     <br>
     <b>Drag and drop</b><br>
     <div style="display:flex; gap:1em; user-select:none">
@@ -301,6 +333,10 @@
         <output style="border:1px dashed; padding:1em" ondragover="event.preventDefault()"
                 ondrop="event.preventDefault(); this.textContent = 'Dropped: ' + (event.dataTransfer.getData('text/plain') || 'no text')">Drop here</output>
     </div>
+    <b>Native menu</b><br>
+    Try Sample &rarr; Menu Tests on the main window to toggle Say Hello, add a command or remove the menu.
+    <button onclick="window.external.sendMessage('reset-menu')">Restore Default Menu</button>
+    <br>
     <b>Dialogs</b><br>
     <button onclick="ShowOpenFile()">Open File Dialog</button>
     <button onclick="ShowOpenFileAsync()">Open File Dialog (async)</button>

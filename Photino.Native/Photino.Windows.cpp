@@ -249,8 +249,8 @@ Photino::Photino(PhotinoInitParams* initParams)
 	}
 	else
 	{
-		if (initParams->Width < 0) initParams->Width = CW_USEDEFAULT;
-		if (initParams->Height < 0) initParams->Height = CW_USEDEFAULT;
+		if (initParams->Width <= 0) initParams->Width = CW_USEDEFAULT;
+		if (initParams->Height <= 0) initParams->Height = CW_USEDEFAULT;
 	}
 
 	if (initParams->UseOsDefaultLocation)
@@ -277,7 +277,9 @@ Photino::Photino(PhotinoInitParams* initParams)
 		if (initParams->Width == CW_USEDEFAULT) initParams->Width = 800;
 	}
 
-	//Create the window
+	// Windows only supplies a default height when the width is also CW_USEDEFAULT.
+	// Apply any requested axis to the hidden window once the monitor DPI is known.
+	const bool defaultExtent = initParams->Width == CW_USEDEFAULT || initParams->Height == CW_USEDEFAULT;
 	_hWnd = CreateWindowEx(
 		initParams->Transparent ? WS_EX_LAYERED : 0, //WS_EX_OVERLAPPEDWINDOW, //An optional extended window style.
 		CLASS_NAME,					//Window class
@@ -285,7 +287,9 @@ Photino::Photino(PhotinoInitParams* initParams)
 		initParams->Chromeless || initParams->FullScreen ? WS_POPUP : WS_OVERLAPPEDWINDOW,	//Window style
 
 		// Size and position
-		initParams->Left, initParams->Top, initParams->Width, initParams->Height,
+		initParams->Left, initParams->Top,
+		defaultExtent ? CW_USEDEFAULT : initParams->Width,
+		defaultExtent ? CW_USEDEFAULT : initParams->Height,
 
 		nullptr,    //Parent window handle
 		nullptr,    //Menu

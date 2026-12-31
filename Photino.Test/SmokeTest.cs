@@ -144,7 +144,7 @@ internal static class SmokeTest
         var sizingVerified = !OperatingSystem.IsWindows();
         if (OperatingSystem.IsWindows())
         {
-            window.SetUseOsDefaultSize(false).SetSize(520, 360).SetZoomEnabled(false);
+            window.SetHeight(360).SetWidth(520).SetZoomEnabled(false);
             window.RegisterSizeChangedHandler((_, size) => lastSize = size);
         }
 
@@ -166,6 +166,8 @@ internal static class SmokeTest
             return null;
         });
 
+        var settingsStep = 0;
+        var settingsVerified = true;
         ulong initialDocument = 0;
         bool staleDelivery = false;
         bool received = false;
@@ -196,10 +198,24 @@ internal static class SmokeTest
             {
                 if (OperatingSystem.IsWindows())
                 {
+                    // Each toggle must navigate again and preserve the other setting.
+                    settingsVerified &= window.ContextMenuEnabled == (settingsStep is 0 or 3 or 4);
+                    settingsVerified &= window.DevToolsEnabled == (settingsStep is 0 or 1 or 4);
+                    if (settingsStep < 4)
+                    {
+                        if (settingsStep++ % 2 == 0)
+                            window.SetContextMenuEnabled(!window.ContextMenuEnabled);
+                        else
+                            window.SetDevToolsEnabled(!window.DevToolsEnabled);
+                        return;
+                    }
+
                     initialDocument = Photino_GetDocumentId_win32_v1(window.WindowHandle);
                     sizingVerified = !window.ZoomEnabled && HasWindowSize(window, 520, 360);
 
-                    window.SetSize(601, 401);
+                    window.SetWidth(601);
+                    sizingVerified &= HasWindowSize(window, 601, 360);
+                    window.SetHeight(401);
                     sizingVerified &= HasWindowSize(window, 601, 401) && lastSize == window.Size;
                     window.SetMinSize(640, 420);
                     sizingVerified &= HasWindowSize(window, 640, 420);
@@ -223,6 +239,7 @@ internal static class SmokeTest
             Environment.Exit(1);
         }, null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
         window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
+        if (!settingsVerified) throw new InvalidOperationException("Windows context menu or DevTools settings did not survive navigation.");
         if (!sizingVerified) throw new InvalidOperationException("Windows DPI sizing or zoom controls failed.");
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");

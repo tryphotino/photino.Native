@@ -2,10 +2,14 @@
 
 ## 5.0.0-alpha.3
 
+- A window with only one startup dimension specified keeps the platform default for the other dimension. Photino.Test now has independent width and height controls.
+- The Photino.Test Icon button switches between the Photino logo and a green checkmark and previews the current window icon.
+- Photino.Test displays the context menu and DevTools states after toggling them. Windows Any CPU builds copy the matching native libraries.
 - Windows now applies context menu and DevTools settings before navigation and reloads on runtime changes. macOS honors the context menu setting.
 
 ## 4.1.0
 
+- Photino.Test now opens with a Sample menu. Use Menu Tests to change commands at runtime and Restore Default Menu on the page to reset it.
 - Added main-window menu support for `PhotinoMenu` with nested JSON commands, separators, disabled items and runtime updates (#42, #44).
 - macOS apps can add custom menus and nested commands while keeping standard editing and Quit actions. Opening a child window preserves the menu (#43).
 - Added a native startup warning for apps that opt into single-instance mode in Photino.NET (#111).

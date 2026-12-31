@@ -250,8 +250,8 @@ Photino::Photino(PhotinoInitParams* initParams)
 	}
 	else
 	{
-		if (initParams->Width < 0) initParams->Width = 800; //CW_USEDEFAULT;
-		if (initParams->Height < 0) initParams->Height = 600; //CW_USEDEFAULT;
+		if (initParams->Width <= 0) initParams->Width = 800; //CW_USEDEFAULT;
+		if (initParams->Height <= 0) initParams->Height = 600; //CW_USEDEFAULT;
 	}
 
 	if (initParams->UseOsDefaultLocation)

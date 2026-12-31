@@ -191,7 +191,9 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 		if (initParams->UseOsDefaultSize)
 			gtk_window_set_default_size(GTK_WINDOW(_window), -1, -1);
 		else
-			gtk_window_set_default_size(GTK_WINDOW(_window), initParams->Width, initParams->Height);
+			gtk_window_set_default_size(GTK_WINDOW(_window),
+				initParams->Width > 0 ? initParams->Width : -1,
+				initParams->Height > 0 ? initParams->Height : -1);
 
 		SetMinSize(initParams->MinWidth, initParams->MinHeight); // Defaults to 0,0
 		SetMaxSize(initParams->MaxWidth, initParams->MaxHeight); // Defaults to max int, max int

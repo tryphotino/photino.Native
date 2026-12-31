@@ -34,6 +34,7 @@
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebObject.cs" Link="PhotinoWebObject.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoDialogEnums.cs" Link="PhotinoDialogEnums.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoDllImports.cs" Link="PhotinoDllImports.cs" />
+    <Compile Include="..\..\photino.NET\Photino.NET\PhotinoMenu.cs" Link="PhotinoMenu.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoMonitorStruct.cs" Link="PhotinoMonitorStruct.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoNativeDelegates.cs" Link="PhotinoNativeDelegates.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoNativeParameters.cs" Link="PhotinoNativeParameters.cs" />
@@ -46,7 +47,7 @@
     <None Update="wwwroot\main.html">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
-    <None Update="wwwroot\photino-logo.ico">
+    <None Update="wwwroot\photino-logo.ico;wwwroot\test-check.ico;wwwroot\test-check.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="wwwroot\photino-logo.png">
@@ -54,9 +55,15 @@
     </None>
   </ItemGroup>
 
-  <Target Name="CopyNativeLibs" AfterTargets="Build" Condition="'$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
+  <PropertyGroup Condition="'$(IsWindows)' == 'true'">
+    <NativePlatform>$(Platform)</NativePlatform>
+    <NativePlatform Condition="'$(Platform)' == 'AnyCPU' and '$(NETCoreSdkRuntimeIdentifier)' == 'win-arm64'">ARM64</NativePlatform>
+    <NativePlatform Condition="'$(Platform)' == 'AnyCPU' and '$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'">x64</NativePlatform>
+  </PropertyGroup>
+
+  <Target Name="CopyNativeLibs" AfterTargets="Build" Condition="'$(IsWindows)' == 'true' Or '$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
     <ItemGroup>
-      <NativeLibrary Include="../Photino.Native/$(Platform)/$(Configuration)/Photino.Native.dll;../Photino.Native/$(Platform)/$(Configuration)/WebView2Loader.dll" Condition="'$(IsWindows)' == 'true'" />
+      <NativeLibrary Include="../Photino.Native/$(NativePlatform)/$(Configuration)/Photino.Native.dll;../Photino.Native/$(NativePlatform)/$(Configuration)/WebView2Loader.dll" Condition="'$(IsWindows)' == 'true'" />
       <NativeLibrary Include="../lib/x64/Photino.Native.dylib" Condition="'$(IsOSX)' == 'true'" />
       <NativeLibrary Include="../lib/$(Platform.ToLowerInvariant())/Photino.Native.so" Condition="'$(IsLinux)' == 'true'" />
     </ItemGroup>
