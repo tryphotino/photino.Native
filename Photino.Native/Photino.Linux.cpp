@@ -721,14 +721,17 @@ void Photino::Show(bool isAlreadyShown)
 		struct sigaction old_action;
 		sigaction(SIGCHLD, NULL, &old_action);
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
-		_webview = webkit_web_view_new_with_user_content_manager(contentManager);
+		// Give WebKit its acceleration policy before it initializes the view.
+		WebKitSettings* settings = create_webkit_settings();
+		_webview = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+			"user-content-manager", contentManager, "settings", settings, nullptr));
+		g_object_unref(settings);
 
 		g_object_set_data(G_OBJECT(_webview), "photino-window", this);
 		AddCustomSchemeHandlers();
-		Photino::set_webkit_settings();
-
-		// this may or may not work
-		// g_object_set(G_OBJECT(settings), "enable-auto-fill-form", TRUE, NULL);
+		auto manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
+		webkit_website_data_manager_set_tls_errors_policy(manager,
+			_ignoreCertificateErrorsEnabled ? WEBKIT_TLS_ERRORS_POLICY_IGNORE : WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
 		gtk_container_add(GTK_CONTAINER(_window), _webview);
 		
@@ -818,7 +821,7 @@ void Photino::Show(bool isAlreadyShown)
 	gtk_widget_show_all(_window);
 }
 
-void Photino::set_webkit_settings()
+WebKitSettings* Photino::create_webkit_settings()
 {
 	// Rely on webkit_settings_new_with_settings to set the default settings
 	// instead of using the webkit2gtk API to set the properties.
@@ -894,14 +897,7 @@ void Photino::set_webkit_settings()
 	if (!_browserControlInitParameters.empty())
 		Photino::set_webkit_customsettings(settings);		//if any custom init parameters were passed, set them now.
 
-	WebKitWebsiteDataManager* manager = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(_webview));
-	if (_ignoreCertificateErrorsEnabled)
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_IGNORE);
-	else
-		webkit_website_data_manager_set_tls_errors_policy(manager, WEBKIT_TLS_ERRORS_POLICY_FAIL);
-
-	webkit_web_view_set_settings(WEBKIT_WEB_VIEW(_webview), settings);			//apply the settings to the webview
-	g_object_unref(settings);
+	return settings;
 }
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
@@ -912,6 +908,20 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 	{
 		json key = it.key();
 		json value = it.value();
+
+		if (value.is_string() && (it.key() == "hardware-acceleration-policy" || it.key() == "hardware_acceleration_policy"))
+		{
+			const auto& name = value.get_ref<const std::string&>();
+			auto policies = G_ENUM_CLASS(g_type_class_ref(WEBKIT_TYPE_HARDWARE_ACCELERATION_POLICY));
+			auto policy = g_enum_get_value_by_nick(policies, name.c_str());
+			if (!policy) policy = g_enum_get_value_by_name(policies, name.c_str());
+			if (policy)
+				webkit_settings_set_hardware_acceleration_policy(settings, static_cast<WebKitHardwareAccelerationPolicy>(policy->value));
+			else
+				g_warning("Unknown WebKit hardware acceleration policy: %s", name.c_str());
+			g_type_class_unref(policies);
+			continue;
+		}
 
 		// Use g_object_set_property to set the property on the settings object
 		// instead of relying on the webkit2gtk API to set the properties.
