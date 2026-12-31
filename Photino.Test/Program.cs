@@ -59,7 +59,7 @@ namespace Photino.NET
             //else if (PhotinoWindow.IsMacOsPlatform)
             //{
             //    //Mac example for Webkit on Cocoa
-            //    browserInit = JsonSerializer.Serialize(new
+            //    browserInit = System.Text.Json.JsonSerializer.Serialize(new
             //    {
             //        setLegacyEncryptedMediaAPIEnabled = true
             //    });
@@ -67,7 +67,7 @@ namespace Photino.NET
             //else if (PhotinoWindow.IsLinuxPlatform)
             //{
             //    //Linux example for Webkit2Gtk
-            //    browserInit = JsonSerializer.Serialize(new
+            //    browserInit = System.Text.Json.JsonSerializer.Serialize(new
             //    {
             //        set_enable_encrypted_media = true,
             //        //set_default_font_size = 48,
@@ -85,13 +85,17 @@ namespace Photino.NET
                 //.LoadRawString("<h1>Hello Photino!</h1>")
 
                 //Window settings
+                //.SetSingleInstanceMode(true, "Photino.Test is already running.", "Photino.Test")
                 .SetIconFile(iconFile)
+                //.SetIconFile("photino-logo.ico", "Photino.Test.wwwroot")  // Requires the icon to be an embedded resource.
                 //.SetTitle($"My Photino Window {_windowNumber++}")
                 //.SetChromeless(true)
                 //.SetTransparent(true)
                 //.SetFullScreen(true)
                 //.SetMaximized(true)
                 //.SetMaxSize(640, 480)
+                //.SetMaxHeight(900)
+                //.SetMaxWidth(1200)
                 //.SetMinimized(true)
                 .SetMinHeight(480)
                 .SetMinWidth(640)
@@ -100,6 +104,8 @@ namespace Photino.NET
                 //.SetTopMost(true)
                 //.SetUseOsDefaultLocation(false)
                 //.SetUseOsDefaultSize(true)
+                //.SetSize(800, 600)
+                //.SetSize(new Size(800, 600))
                 .SetHeight(600)
                 .SetWidth(800)
                 .Center()
@@ -117,9 +123,12 @@ namespace Photino.NET
                 //.SetContextMenuEnabled(false)
                 .SetDevToolsEnabled(true)
                 //.SetGrantBrowserPermissions(false)
+                //.SetZoomEnabled(false)
                 //.SetZoom(150)
 
                 //Browser startup flags
+                //.Win32SetWebView2Path(@"C:\WebView2Runtime")  // Folder containing the fixed WebView2 runtime.
+                //.SetBrowserControlInitParameters(browserInit)  // Use with the platform examples above.
                 //.SetBrowserControlInitParameters("--ignore-certificate-errors ")
                 .SetUserAgent("Custom Photino User Agent")
                 //.SetMediaAutoplayEnabled(true)
@@ -131,11 +140,20 @@ namespace Photino.NET
                 //.SetTemporaryFilesPath(@"C:\Temp")
                 //.SetIgnoreCertificateErrorsEnabled(false)
 
+                //Web integration
+                //.RegisterCustomSchemeHandler("sample", AppCustomSchemeUsed)
+                //.RegisterWebObject(new Uri("https://photino.test"), "sample", api => api.Method("getTitle", () => mainWindow.Title))
+
+                //Window and message handlers
                 .RegisterWindowCreatingHandler(WindowCreating)
                 .RegisterWindowCreatedHandler(WindowCreated)
                 .RegisterLocationChangedHandler(WindowLocationChanged)
                 .RegisterSizeChangedHandler(WindowSizeChanged)
+                //.RegisterMaximizedHandler(WindowMaximized)
+                //.RegisterMinimizedHandler(WindowMinimized)
+                //.RegisterRestoredHandler(WindowRestored)
                 .RegisterWebMessageReceivedHandler(MessageReceivedFromWindow)
+                //.RegisterWebMessageReceivedWithOriginHandler((s, e) => Log(s, $"Message from {e.Origin}"))
                 .RegisterWindowClosingHandler(WindowIsClosing)
                 .RegisterFocusInHandler(WindowFocusIn)
                 .RegisterFocusOutHandler(WindowFocusOut)
