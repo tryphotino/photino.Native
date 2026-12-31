@@ -752,6 +752,20 @@ void Photino::Show(bool isAlreadyShown)
 		webkit_user_content_manager_add_script(contentManager, script);
 		webkit_user_script_unref(script);
 
+		// WebKitGTK can discard drags with no formats (WebKit bug 265857).
+		// Let page handlers supply data first. A private format avoids inserting text on drop.
+		const auto dragFallback = webkit_user_script_new(R"JS(
+			window.addEventListener("dragstart", event => {
+				const data = event.dataTransfer;
+				if (event.isTrusted && !event.defaultPrevented && data && data.types.length === 0 &&
+					event.target instanceof Element && event.target.draggable) {
+					data.setData("application/x-photino-drag", "1");
+				}
+			});
+		)JS", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, dragFallback);
+		webkit_user_script_unref(dragFallback);
+
 		g_signal_connect(contentManager, "script-message-received::Photinointerop",
 						 G_CALLBACK(HandleWebMessage), (void *)_webMessageReceivedCallback);
 		webkit_user_content_manager_register_script_message_handler(contentManager, "Photinointerop");

@@ -294,6 +294,13 @@
     <button onclick="SetContextMenuEnabled()">Context Menu</button>
     <button onclick="SetDevToolsEnabled()">Dev Tools</button>
     <br>
+    <b>Drag and drop</b><br>
+    <div style="display:flex; gap:1em; user-select:none">
+        <span draggable="true" style="cursor:grab; padding:1em">Drag without data</span>
+        <span draggable="true" style="cursor:grab; padding:1em" ondragstart="event.dataTransfer.setData('text/plain', 'Photino')">Drag with text</span>
+        <output style="border:1px dashed; padding:1em" ondragover="event.preventDefault()"
+                ondrop="event.preventDefault(); this.textContent = 'Dropped: ' + (event.dataTransfer.getData('text/plain') || 'no text')">Drop here</output>
+    </div>
     <b>Dialogs</b><br>
     <button onclick="ShowOpenFile()">Open File Dialog</button>
     <button onclick="ShowOpenFileAsync()">Open File Dialog (async)</button>
