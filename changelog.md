@@ -2,6 +2,9 @@
 
 ## 5.0.0-alpha.3
 
+- Windows file and folder selections now return no paths if any selected path cannot be retrieved. Linux parses file filters without changing the caller’s strings.
+- Added regression coverage for partial dialog results, late scheme registration and Windows child startup errors.
+
 - Expanded desktop smoke tests for managed startup diagnostics, scheme registration during creation, owner-thread message delivery and closed-window settings.
 
 - Window shutdown cancels pending Linux and macOS dispatches. Invalid WebKit settings now report startup errors. Windows releases replaced icons, reports WebView2 initialization failures and limits the installer wait to two minutes.

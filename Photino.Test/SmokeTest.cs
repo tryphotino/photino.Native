@@ -268,6 +268,34 @@ internal static class SmokeTest
             }
         });
 
+        window.WindowCreated += (_, _) =>
+        {
+            static Stream Missing(object sender, string name, string url, out string type)
+            {
+                type = null;
+                return null;
+            }
+
+            window.RegisterCustomSchemeHandler(scheme, Missing);
+            if (OperatingSystem.IsWindows()) window.RegisterCustomSchemeHandler("https", Missing);
+            if (OperatingSystem.IsLinux())
+            {
+                window.RegisterCustomSchemeHandler("late-test", Missing);
+                return;
+            }
+
+            try
+            {
+                window.RegisterCustomSchemeHandler("late-test", Missing);
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+
+            throw new InvalidOperationException("An unsupported late scheme registration succeeded.");
+        };
+
         using var timeout = new Timer(_ =>
         {
             Console.Error.WriteLine("Timed out waiting for the WebView message round trip.");
@@ -284,6 +312,7 @@ internal static class SmokeTest
         VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
         {
+            VerifyChildStartupFailure();
             var invalid = new PhotinoWindow().Win32SetWebView2Path(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
             try
             {
@@ -376,6 +405,25 @@ internal static class SmokeTest
     }
 
     private static string SmokeProfile => OperatingSystem.IsWindows() ? Path.Combine(AppContext.BaseDirectory, "Smoke.WebView2") : null;
+
+    private static void VerifyChildStartupFailure()
+    {
+        var root = new PhotinoWindow().SetNotificationsEnabled(false).SetTemporaryFilesPath(SmokeProfile);
+        List<Exception> failures = [];
+        root.WindowCreated += (_, _) =>
+        {
+            var child = Program.CreateChildWindow(root);
+            child.CallbackFailed += (_, error) =>
+            {
+                failures.Add(error);
+                root.Close();
+            };
+            child.LoadRawString(new string('x', 3 * 1024 * 1024)).WaitForClose();
+        };
+        root.LoadRawString("<p>Parent</p>").WaitForClose();
+        if (failures.Count != 1 || failures[0] is not ArgumentException)
+            throw new InvalidOperationException("Child startup did not report the WebView2 navigation error exactly once.");
+    }
 
     private static void VerifyChildLifetime()
     {

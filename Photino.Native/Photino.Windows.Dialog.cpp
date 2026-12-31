@@ -6,6 +6,7 @@
 #include <shlwapi.h>
 #include <objbase.h>
 #include <vector>
+#include "Photino.DialogResults.h"
 
 class Dll
 {
@@ -137,40 +138,28 @@ void AddFilters(IFileDialog* pfd, AutoString* filters, int count)
 		pfd->SetFileTypes(static_cast<UINT>(specs.size()), specs.data());
 }
 
-AutoString* GetResults(IFileOpenDialog* pfd, HRESULT* hr, int* resultCount)
+static AutoString* GetResults(IFileOpenDialog* dialog, int* resultCount)
 {
-	IShellItemArray* psiResults = nullptr;
-	*hr = pfd->GetResults(&psiResults);
-	if (SUCCEEDED(*hr)) {
-		DWORD count = 0;
-		psiResults->GetCount(&count);
-		if (count > 0) {
-			*resultCount = static_cast<int>(count);
-			auto** result = new wchar_t* [count]{};
-			for (DWORD i = 0; i < count; ++i) {
-				IShellItem* psiItem = nullptr;
-				*hr = psiResults->GetItemAt(i, &psiItem);
-				if (SUCCEEDED(*hr)) {
-					PWSTR pszName = nullptr;
-					*hr = psiItem->GetDisplayName(SIGDN_FILESYSPATH, &pszName);
-					if (SUCCEEDED(*hr)) {
-						const auto len = wcslen(pszName);
-						result[i] = new wchar_t[len + 1];
-						wcscpy_s(result[i], len + 1, pszName);
-						CoTaskMemFree(pszName);
-					}
-					psiItem->Release();
-				}
-			}
-			psiResults->Release();
-			pfd->Release();
-			return result;
-		}
-		psiResults->Release();
-	}
-	pfd->Release();
+    *resultCount = 0;
+    wil::com_ptr<IFileOpenDialog> owner;
+    owner.attach(dialog);
+    wil::com_ptr<IShellItemArray> items;
+    if (FAILED(owner->GetResults(&items)) || !items) return nullptr;
 
-	return nullptr;
+    DWORD count = 0;
+    if (FAILED(items->GetCount(&count))) return nullptr;
+    return CollectDialogPaths(count, resultCount, [&](DWORD index) -> wchar_t*
+    {
+        wil::com_ptr<IShellItem> item;
+        wil::unique_cotaskmem_string path;
+        if (FAILED(items->GetItemAt(index, &item)) || !item ||
+            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) || !path || !*path.get()) return nullptr;
+
+        const auto length = wcslen(path.get()) + 1;
+        auto copy = new (std::nothrow) wchar_t[length];
+        if (copy) wmemcpy(copy, path.get(), length);
+        return copy;
+    });
 }
 
 AutoString* PhotinoDialog::ShowOpenFile(AutoString title, AutoString defaultPath, bool multiSelect, AutoString* filters, int filterCount, int* resultCount)
@@ -195,7 +184,7 @@ AutoString* PhotinoDialog::ShowOpenFile(AutoString title, AutoString defaultPath
 
 		hr = pfd->Show(_window->getHwnd());
 		if (SUCCEEDED(hr)) {
-			return GetResults(pfd, &hr, resultCount);
+			return GetResults(pfd, resultCount);
 		}
 		pfd->Release();
 	}
@@ -222,7 +211,7 @@ AutoString* PhotinoDialog::ShowOpenFolder(AutoString title, AutoString defaultPa
 
 		hr = pfd->Show(_window->getHwnd());
 		if (SUCCEEDED(hr)) {
-			return GetResults(pfd, &hr, resultCount);
+			return GetResults(pfd, resultCount);
 		}
 		pfd->Release();
 	}

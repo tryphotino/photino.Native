@@ -27,6 +27,10 @@ jobs:
           msbuild Photino.Native/Photino.Native.vcxproj /p:Configuration=Release /p:Platform=${{ matrix.arch }}
           New-Item -ItemType Directory -Force lib/${{ matrix.arch }}
           Copy-Item Photino.Native/${{ matrix.arch }}/Release/*.dll lib/${{ matrix.arch }}
+      - if: runner.os == 'Linux'
+        run: |
+          c++ -std=c++20 -fsanitize=address -g Photino.Test/DialogResultsTest.cpp -o "$RUNNER_TEMP/dialog-results"
+          "$RUNNER_TEMP/dialog-results"
       - if: runner.os != 'Windows'
         run: make ${{ matrix.target }}
       - uses: actions/upload-artifact@v4

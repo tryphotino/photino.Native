@@ -10,14 +10,20 @@ enum DialogType {
 void AddFilters(GtkWidget* dialog, AutoString* filters, int filterCount)
 {
     for (int i = 0; i < filterCount; i++) {
-        GtkFileFilter *filter = gtk_file_filter_new();
-        char *name = strtok(filters[i], "|");
-        gtk_file_filter_set_name(filter, name);
-        char *patterns = strtok(NULL, ";");
-        while (patterns != NULL) {
-            gtk_file_filter_add_pattern(filter, patterns);
-            patterns = strtok(NULL, ";");
+        if (!filters[i]) continue;
+        gchar **parts = g_strsplit(filters[i], "|", 2);
+        if (!parts[0] || !*parts[0] || !parts[1] || !*parts[1]) {
+            g_strfreev(parts);
+            continue;
         }
+
+        GtkFileFilter *filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, parts[0]);
+        gchar **patterns = g_strsplit(parts[1], ";", -1);
+        for (gchar **pattern = patterns; *pattern; ++pattern)
+            if (**pattern) gtk_file_filter_add_pattern(filter, *pattern);
+        g_strfreev(patterns);
+        g_strfreev(parts);
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
     }
 }
