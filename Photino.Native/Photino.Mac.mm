@@ -319,6 +319,20 @@ void Photino::ClearBrowserAutoFill()
     //TODO
 }
 
+void Photino::Focus()
+{
+    if (!_window || [[NSApp windows] indexOfObjectIdenticalTo:_window] == NSNotFound) return;
+    if ([_window isMiniaturized]) [_window deminiaturize:nil];
+    [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:_webview];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *))
+        [NSApp activate];
+    else
+#endif
+        [NSApp activateIgnoringOtherApps:YES];
+}
+
 void Photino::Close()
 {
     if (_chromeless)
