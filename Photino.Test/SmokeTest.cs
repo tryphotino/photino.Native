@@ -181,20 +181,23 @@ internal static class SmokeTest
         var title = "Photino ✓";
         window.SetTitle(title);
         const string scheme = "photino-test";
-        window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
+        window.WindowCreating += (_, _) =>
         {
-            type = "text/html";
-            var uri = new Uri(url);
-            var html = uri.Host == "localhost" ? page : uri.AbsolutePath == "/frame.html"
-                ? "<script>if(window.external?.sendMessage)window.external.sendMessage('frame');else window.webkit?.messageHandlers.photinointerop?.postMessage('frame')</script>"
-                : "<script>window.external.receiveMessage(m=>window.external.sendMessage(m));window.external.sendMessage('navigated')</script>";
-            return new MemoryStream(Encoding.UTF8.GetBytes(html));
-        });
-        window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
-        {
-            type = null;
-            return null;
-        });
+            window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
+            {
+                type = "text/html";
+                var uri = new Uri(url);
+                var html = uri.Host == "localhost" ? page : uri.AbsolutePath == "/frame.html"
+                    ? "<script>if(window.external?.sendMessage)window.external.sendMessage('frame');else window.webkit?.messageHandlers.photinointerop?.postMessage('frame')</script>"
+                    : "<script>window.external.receiveMessage(m=>window.external.sendMessage(m));window.external.sendMessage('navigated')</script>";
+                return new MemoryStream(Encoding.UTF8.GetBytes(html));
+            });
+            window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
+            {
+                type = null;
+                return null;
+            });
+        };
 
         var iconsVerified = !OperatingSystem.IsWindows();
         var settingsStep = 0;
@@ -254,7 +257,7 @@ internal static class SmokeTest
                     window.SetMaxSize(680, 460).SetSize(800, 600);
                     sizingVerified &= HasWindowSize(window, 680, 460);
                 }
-                window.SendWebMessage(message);
+                if (!window.SendWebMessageAsync(message).IsCompletedSuccessfully) throw new InvalidOperationException("Owner-thread send did not complete.");
             }
             else
             {
@@ -295,7 +298,7 @@ internal static class SmokeTest
 
     private static void VerifyStartupFailure()
     {
-        var window = new PhotinoWindow().SetLogVerbosity(0).SetNotificationsEnabled(false);
+        var window = new PhotinoWindow().SetNotificationsEnabled(false);
         // Oversized NavigateToString fails in the asynchronous controller callback.
         if (OperatingSystem.IsWindows())
             window.SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "InvalidDocument.WebView2")).LoadRawString(new string('x', 3 * 1024 * 1024));
@@ -400,6 +403,13 @@ internal static class SmokeTest
 
         foreach (var closed in new[] { root, child })
         {
+            try
+            {
+                closed.SetTitle("Closed");
+                throw new InvalidOperationException("Closed window accepted configuration.");
+            }
+            catch (ObjectDisposedException) { }
+
             var rejected = Task.Run(() =>
             {
                 try

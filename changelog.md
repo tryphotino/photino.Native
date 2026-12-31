@@ -2,6 +2,8 @@
 
 ## 5.0.0-alpha.3
 
+- Expanded desktop smoke tests for managed startup diagnostics, scheme registration during creation, owner-thread message delivery and closed-window settings.
+
 - Window shutdown cancels pending Linux and macOS dispatches. Invalid WebKit settings now report startup errors. Windows releases replaced icons, reports WebView2 initialization failures and limits the installer wait to two minutes.
 - Added commented Photino.Test examples for window sizing, single-instance mode, zoom controls, WebView2 runtime selection, web integration and event handlers.
 - A window with only one startup dimension specified keeps the platform default for the other dimension. Photino.Test now has independent width and height controls.
