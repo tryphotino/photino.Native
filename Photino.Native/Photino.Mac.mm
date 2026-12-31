@@ -100,6 +100,19 @@ extern "C" int Photino_SetMenu_mac(const char* definition, PhotinoMenuAction cal
     }
 }
 
+@interface PhotinoWebView : WKWebView
+@property(nonatomic) BOOL photinoContextMenuEnabled;
+@end
+
+@implementation PhotinoWebView
+- (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event
+{
+    [super willOpenMenu:menu withEvent:event];
+    if (!self.photinoContextMenuEnabled)
+        [menu removeAllItems];
+}
+@end
+
 //Creates an instance of the 'application' under which, all windows will run
 //Only called once!
 void Photino::Register()
@@ -198,7 +211,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	_startString = initParams->StartString ? initParams->StartString : "";
 
     _ignoreCertificateErrorsEnabled = initParams->IgnoreCertificateErrorsEnabled;
-	_contextMenuEnabled = true; //not configurable on mac //initParams->ContextMenuEnabled;
+	_contextMenuEnabled = initParams->ContextMenuEnabled;
 	_zoomEnabled = true; // initParams->ZoomEnabled;
 	// _zoom = initParams->Zoom;
 	_devToolsEnabled = initParams->DevToolsEnabled;
@@ -696,7 +709,8 @@ void Photino::SetTransparentEnabled(bool enabled)
 
 void Photino::SetContextMenuEnabled(bool enabled)
 {
-    //! Not supported on macOS
+    _contextMenuEnabled = enabled;
+    [(PhotinoWebView *)_webview setPhotinoContextMenuEnabled:enabled];
 }
 
 void Photino::SetZoomEnabled(bool enabled)
@@ -942,9 +956,10 @@ void Photino::AttachWebView()
     _webviewConfiguration.userContentController = userContentController;
 
     _webview = [
-        [WKWebView alloc]
+        [PhotinoWebView alloc]
         initWithFrame: _window.contentView.frame
         configuration: _webviewConfiguration];
+    SetContextMenuEnabled(_contextMenuEnabled);
 
     [_webview setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
     [_window.contentView addSubview: _webview];

@@ -1,0 +1,36 @@
+name: Native binaries
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, target: win-x64, arch: x64 }
+          - { os: windows-2022, target: win-arm64, arch: ARM64 }
+          - { os: ubuntu-24.04, target: linux-x64, arch: x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, arch: arm64 }
+          - { os: macos-26, target: mac-universal, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        if: runner.os == 'Windows'
+      - if: runner.os == 'Windows'
+        run: |
+          nuget restore Photino.Native/packages.config -PackagesDirectory packages
+          msbuild Photino.Native/Photino.Native.vcxproj /p:Configuration=Release /p:Platform=${{ matrix.arch }}
+          New-Item -ItemType Directory -Force lib/${{ matrix.arch }}
+          Copy-Item Photino.Native/${{ matrix.arch }}/Release/*.dll lib/${{ matrix.arch }}
+      - if: runner.os != 'Windows'
+        run: make ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: lib/${{ matrix.arch }}/*
+          if-no-files-found: error

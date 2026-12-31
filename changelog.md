@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.0.0-alpha.3
+
+- Windows now applies context menu and DevTools settings before navigation and reloads on runtime changes. macOS honors the context menu setting.
+
 ## 4.1.0
 
 - Added main-window menu support for `PhotinoMenu` with nested JSON commands, separators, disabled items and runtime updates (#42, #44).
