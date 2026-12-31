@@ -85,7 +85,7 @@ namespace Photino.NET
                 //.LoadRawString("<h1>Hello Photino!</h1>")
 
                 //Window settings
-                //.SetIconFile(iconFile)
+                .SetIconFile(iconFile)
                 //.SetTitle($"My Photino Window {_windowNumber++}")
                 //.SetChromeless(true)
                 //.SetTransparent(true)
@@ -99,11 +99,10 @@ namespace Photino.NET
                 //.SetResizable(true)
                 //.SetTopMost(true)
                 //.SetUseOsDefaultLocation(false)
-                //.SetUseOsDefaultSize(false)
+                //.SetUseOsDefaultSize(true)
+                .SetHeight(600)
+                .SetWidth(800)
                 .Center()
-                //.SetSize(new Size(800, 600))
-                //.SetHeight(600)
-                //.SetWidth(800)
                 //.SetLocation(new Point(50, 50))
                 //.SetTop(50)
                 //.SetLeft(50)
@@ -247,6 +246,12 @@ namespace Photino.NET
             contentType = null;
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host != "photino.test" || !uri.IsDefaultPort) return null;
 
+            if (uri.AbsolutePath is "/test-check.png" or "/photino-logo.png")
+            {
+                contentType = "image/png";
+                return File.OpenRead(Path.Combine(AppContext.BaseDirectory, "wwwroot", uri.AbsolutePath[1..]));
+            }
+
             // WebView2 saves form history on HTTPS. GET submissions reload the same page with a query string.
             if (uri.AbsolutePath != "/main.html") return null;
 
@@ -300,11 +305,28 @@ namespace Photino.NET
             return child;
         }
 
+        private static void SendIconPreview(PhotinoWindow window) => window.SendWebMessage($"window-icon|{Path.GetFileNameWithoutExtension(window.IconFile)}");
+
+        private static void SendBrowserSettings(PhotinoWindow window) => window.SendWebMessage($"browser-settings|{window.ContextMenuEnabled}|{window.DevToolsEnabled}");
+
         private static async void MessageReceivedFromWindow(object sender, string message)
         {
             Log(sender, $"MessageReceivedFromWindow Callback Fired.");
 
             var currentWindow = sender as PhotinoWindow;
+            if (message == "browser-settings")
+            {
+                SendBrowserSettings(currentWindow);
+                SendIconPreview(currentWindow);
+                return;
+            }
+
+            if (message == "reset-menu")
+            {
+                mainWindow.Invoke(InstallSampleMenu);
+                return;
+            }
+
             if (string.Compare(message, "child-window", true) == 0)
             {
                 var iconFile = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
@@ -313,7 +335,7 @@ namespace Photino.NET
 
                 var x = CreateChildWindow(currentWindow)
                     .SetTitle($"Child Window {_windowNumber++}")
-                    //.SetIconFile(iconFile)
+                    .SetIconFile(iconFile)
                     .Load(TestPage)
 
                     //.SetUseOsDefaultLocation(true)
@@ -371,10 +393,12 @@ namespace Photino.NET
             else if (string.Compare(message, "setcontextmenuenabled", true) == 0)
             {
                 currentWindow.SetContextMenuEnabled(!currentWindow.ContextMenuEnabled);
+                if (!OperatingSystem.IsWindows()) SendBrowserSettings(currentWindow);
             }
             else if (string.Compare(message, "setdevtoolsenabled", true) == 0)
             {
                 currentWindow.SetDevToolsEnabled(!currentWindow.DevToolsEnabled);
+                if (!OperatingSystem.IsWindows()) SendBrowserSettings(currentWindow);
             }
             else if (string.Compare(message, "setgrantbrowserpermissions", true) == 0)
             {
@@ -382,11 +406,10 @@ namespace Photino.NET
             }
             else if (string.Compare(message, "seticonfile", true) == 0)
             {
-                var iconFile = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                    ? "wwwroot/photino-logo.ico"
-                    : "wwwroot/photino-logo.png";
-
-                currentWindow.SetIconFile(iconFile);
+                var name = Path.GetFileNameWithoutExtension(currentWindow.IconFile) == "test-check" ? "photino-logo" : "test-check";
+                var extension = PhotinoWindow.IsWindowsPlatform ? ".ico" : ".png";
+                currentWindow.SetIconFile(Path.Combine(AppContext.BaseDirectory, "wwwroot", name + extension));
+                SendIconPreview(currentWindow);
             }
             else if (string.Compare(message, "setposition", true) == 0)
             {
@@ -403,17 +426,17 @@ namespace Photino.NET
             {
                 currentWindow.SetResizable(!currentWindow.Resizable);
             }
+            else if (message is "width-up" or "width-down")
+                currentWindow.SetWidth(currentWindow.Width + (message == "width-up" ? 50 : -50));
+            else if (message is "height-up" or "height-down")
+                currentWindow.SetHeight(currentWindow.Height + (message == "height-up" ? 50 : -50));
             else if (string.Compare(message, "setsize-up", true) == 0)
             {
                 currentWindow.SetSize(new Size(currentWindow.Width + 5, currentWindow.Height + 5));
-                //currentWindow.SetHeight(currentWindow.Height + 5);
-                //currentWindow.SetWidth(currentWindow.Width + 5);
             }
             else if (string.Compare(message, "setsize-down", true) == 0)
             {
                 currentWindow.SetSize(new Size(currentWindow.Width - 5, currentWindow.Height - 5));
-                //currentWindow.SetHeight(currentWindow.Height - 5);
-                //currentWindow.SetWidth(currentWindow.Width - 5);
             }
             else if (string.Compare(message, "settitle", true) == 0)
             {
@@ -525,6 +548,66 @@ namespace Photino.NET
         private static void WindowCreated(object sender, EventArgs e)
         {
             Log(sender, "WindowCreated Callback Fired.");
+            if (sender == mainWindow) InstallSampleMenu();
+        }
+
+        private static void InstallSampleMenu()
+        {
+            var menu = new PhotinoMenu("""
+                [
+                  {"id":"sample","title":"Sample","items":[
+                    {"id":"child-window","title":"Open Child Window"},
+                    {"id":"showproperties","title":"Window Properties"},
+                    {"separator":true},
+                    {"id":"tests","title":"Menu Tests","items":[
+                      {"id":"hello","title":"Say Hello"},
+                      {"id":"toggle","title":"Enable or Disable Say Hello"},
+                      {"separator":true},
+                      {"id":"extra","title":"Add or Remove Extra Command"},
+                      {"id":"uninstall","title":"Remove Menu"}
+                    ]},
+                    {"separator":true},
+                    {"id":"close","title":"Close Window"}
+                  ]}
+                ]
+                """);
+
+            var helloEnabled = true;
+            var extraAdded = false;
+            menu.Command += id =>
+            {
+                switch (id)
+                {
+                    case "toggle":
+                        menu.SetEnabled("hello", !helloEnabled);
+                        helloEnabled = !helloEnabled;
+                        break;
+                    case "extra":
+                        if (extraAdded)
+                            menu.Remove("bonus");
+                        else
+                            menu.Add("tests", """{"id":"bonus","title":"Extra Command"}""");
+                        extraAdded = !extraAdded;
+                        break;
+                    case "hello":
+                        mainWindow.SendWebMessage("Hello from the Sample menu!");
+                        break;
+                    case "bonus":
+                        mainWindow.SendWebMessage("The dynamically added command works!");
+                        break;
+                    case "uninstall":
+                        menu.Uninstall();
+                        break;
+                    case "close":
+                        mainWindow.Close();
+                        break;
+                    case "child-window":
+                    case "showproperties":
+                        MessageReceivedFromWindow(mainWindow, id);
+                        break;
+                }
+            };
+            menu.Install();
         }
 
         private static void WindowLocationChanged(object sender, Point location)
