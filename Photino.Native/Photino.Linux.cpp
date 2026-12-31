@@ -360,16 +360,14 @@ void Photino::GetMaximized(bool *isMaximized)
 {
 	//gboolean maximized = gtk_window_is_maximized(GTK_WINDOW(_window));  //this method doesn't work
 	//*isMaximized = maximized;
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMaximized = flags & GDK_WINDOW_STATE_MAXIMIZED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMaximized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_MAXIMIZED);
 }
 
 void Photino::GetMinimized(bool *isMinimized)
 {
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMinimized = flags & GDK_WINDOW_STATE_ICONIFIED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMinimized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
 void Photino::GetPosition(int *x, int *y)
@@ -418,9 +416,8 @@ AutoString Photino::GetTitle()
 void Photino::GetTopmost(bool *topmost)
 {
 	// TODO: This flag is not set in GDK3. WebKit does not support GTK5 yet.
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*topmost = flags & GDK_WINDOW_STATE_ABOVE;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*topmost = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ABOVE);
 
 	// char tmp1[FMT_BUF_SIZE];
 	// char tmp2[FMT_BUF_SIZE];
@@ -757,6 +754,20 @@ void Photino::Show(bool isAlreadyShown)
 			WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
 		webkit_user_content_manager_add_script(contentManager, script);
 		webkit_user_script_unref(script);
+
+		// WebKitGTK can discard drags with no formats (WebKit bug 265857).
+		// Let page handlers supply data first. A private format avoids inserting text on drop.
+		const auto dragFallback = webkit_user_script_new(R"JS(
+			window.addEventListener("dragstart", event => {
+				const data = event.dataTransfer;
+				if (event.isTrusted && !event.defaultPrevented && data && data.types.length === 0 &&
+					event.target instanceof Element && event.target.draggable) {
+					data.setData("application/x-photino-drag", "1");
+				}
+			});
+		)JS", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, nullptr, nullptr);
+		webkit_user_content_manager_add_script(contentManager, dragFallback);
+		webkit_user_script_unref(dragFallback);
 
 		g_signal_connect(contentManager, "script-message-received::Photinointerop",
 						 G_CALLBACK(HandleWebMessage), (void *)_webMessageReceivedCallback);
