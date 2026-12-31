@@ -360,16 +360,14 @@ void Photino::GetMaximized(bool *isMaximized)
 {
 	//gboolean maximized = gtk_window_is_maximized(GTK_WINDOW(_window));  //this method doesn't work
 	//*isMaximized = maximized;
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMaximized = flags & GDK_WINDOW_STATE_MAXIMIZED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMaximized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_MAXIMIZED);
 }
 
 void Photino::GetMinimized(bool *isMinimized)
 {
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*isMinimized = flags & GDK_WINDOW_STATE_ICONIFIED;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*isMinimized = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
 void Photino::GetPosition(int *x, int *y)
@@ -418,9 +416,8 @@ AutoString Photino::GetTitle()
 void Photino::GetTopmost(bool *topmost)
 {
 	// TODO: This flag is not set in GDK3. WebKit does not support GTK5 yet.
-	GdkWindow *gdk_window = gtk_widget_get_window(GTK_WIDGET(_window));
-	GdkWindowState flags = gdk_window_get_state(gdk_window);
-	*topmost = flags & GDK_WINDOW_STATE_ABOVE;
+	GdkWindow *window = _window ? gtk_widget_get_window(GTK_WIDGET(_window)) : nullptr;
+	*topmost = window && (gdk_window_get_state(window) & GDK_WINDOW_STATE_ABOVE);
 
 	// char tmp1[FMT_BUF_SIZE];
 	// char tmp2[FMT_BUF_SIZE];
