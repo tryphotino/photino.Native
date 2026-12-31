@@ -11,7 +11,7 @@
 #include <iomanip>
 #include <libnotify/notify.h>
 #include <dlfcn.h>	//for dynamically calling functions from shared libraries
-#include "json.hpp"
+#include "Photino.Menu.h"
 using json = nlohmann::json;
 
 /* --- PRINTF_BINARY_FORMAT macro's --- */
@@ -26,6 +26,68 @@ using json = nlohmann::json;
 //     return s;
 // }
 /* --- end macro --- */
+
+namespace
+{
+	thread_local GtkWidget* menuLayout = nullptr;
+	thread_local GtkWidget* menuBar = nullptr;
+	thread_local PhotinoMenus::Callback menuCallback = nullptr;
+
+	void ActivateMenuItem(GtkMenuItem* item, gpointer data)
+	{
+		if (!menuCallback || !gtk_widget_is_sensitive(GTK_WIDGET(item))) return;
+		// A command can replace the entire menu, including this item's data.
+		const std::string id(static_cast<const char*>(data));
+		menuCallback(id.c_str());
+	}
+
+	void AppendItems(GtkWidget* menu, const std::vector<PhotinoMenus::Item>& items)
+	{
+		for (const auto& item : items)
+		{
+			if (item.separator)
+			{
+				gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+				continue;
+			}
+			auto entry = gtk_menu_item_new_with_label(item.title.c_str());
+			gtk_widget_set_sensitive(entry, item.enabled);
+			if (item.submenu)
+			{
+				auto submenu = gtk_menu_new();
+				AppendItems(submenu, item.children);
+				gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), submenu);
+			}
+			else
+			{
+				g_signal_connect_data(entry, "activate", G_CALLBACK(ActivateMenuItem), g_strdup(item.id.c_str()),
+					[](gpointer data, GClosure*) { g_free(data); }, GConnectFlags(0));
+			}
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
+		}
+	}
+}
+
+extern "C" int Photino_SetMenu(const char* definition, PhotinoMenus::Callback callback)
+{
+	if (!menuLayout) return 0;
+	std::vector<PhotinoMenus::Item> items;
+	if (!PhotinoMenus::Parse(definition, items) || (!items.empty() && !callback)) return 0;
+
+	GtkWidget* next = nullptr;
+	if (!items.empty())
+	{
+		next = gtk_menu_bar_new();
+		AppendItems(next, items);
+		gtk_box_pack_start(GTK_BOX(menuLayout), next, FALSE, FALSE, 0);
+		gtk_box_reorder_child(GTK_BOX(menuLayout), next, 0);
+	}
+	if (menuBar) gtk_widget_destroy(menuBar);
+	menuBar = next;
+	menuCallback = next ? callback : nullptr;
+	if (next) gtk_widget_show_all(next);
+	return 1;
+}
 
 std::mutex invokeLockMutex;
 
@@ -750,7 +812,21 @@ void Photino::Show(bool isAlreadyShown)
 		webkit_website_data_manager_set_tls_errors_policy(manager,
 			_ignoreCertificateErrorsEnabled ? WEBKIT_TLS_ERRORS_POLICY_IGNORE : WEBKIT_TLS_ERRORS_POLICY_FAIL);
 
-		gtk_container_add(GTK_CONTAINER(_window), _webview);
+		if (!_parent && !menuLayout)
+		{
+			menuLayout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+			gtk_container_add(GTK_CONTAINER(_window), menuLayout);
+			gtk_box_pack_start(GTK_BOX(menuLayout), _webview, TRUE, TRUE, 0);
+			g_signal_connect(menuLayout, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) {
+				auto callback = menuCallback;
+				menuLayout = nullptr;
+				menuBar = nullptr;
+				menuCallback = nullptr;
+				if (callback) callback(nullptr);
+			}), nullptr);
+		}
+		else
+			gtk_container_add(GTK_CONTAINER(_window), _webview);
 		
 		WebKitUserScript *script = webkit_user_script_new(
 			"window.__receiveMessageCallbacks = [];"

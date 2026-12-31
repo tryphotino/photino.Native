@@ -2,6 +2,7 @@
 
 ## 4.1.0
 
+- Added main-window menu support for `PhotinoMenu` with nested JSON commands, separators, disabled items and runtime updates (#42, #44).
 - macOS apps can add custom menus and nested commands while keeping standard editing and Quit actions. Opening a child window preserves the menu (#43).
 - Added a native startup warning for apps that opt into single-instance mode in Photino.NET (#111).
 - Added `Photino_Focus` to request window activation after returning from another application, restoring minimized windows without normalizing maximized ones (#158).
