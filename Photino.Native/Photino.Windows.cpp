@@ -1006,6 +1006,28 @@ HRESULT Photino::HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMes
 	return S_OK;
 }
 
+static HRESULT RegisterCustomSchemes(CoreWebView2EnvironmentOptions* options, const std::vector<std::wstring>& names)
+{
+	std::vector<ComPtr<ICoreWebView2CustomSchemeRegistration>> registrations;
+	std::vector<ICoreWebView2CustomSchemeRegistration*> pointers;
+	for (const auto& name : names)
+	{
+		// Built-in schemes can be intercepted but must not be registered as custom schemes.
+		if (name == L"http" || name == L"https" || name == L"file" || name == L"data" ||
+			name == L"about" || name == L"blob" || name == L"ws" || name == L"wss" || name == L"ftp")
+			continue;
+
+		auto registration = Make<CoreWebView2CustomSchemeRegistration>(name.c_str());
+		RETURN_HR_IF_NULL(E_OUTOFMEMORY, registration.Get());
+		RETURN_IF_FAILED(registration->put_HasAuthorityComponent(TRUE));
+		pointers.push_back(registration.Get());
+		registrations.push_back(registration);
+	}
+
+	if (pointers.empty()) return S_OK;
+	return options->SetCustomSchemeRegistrations(static_cast<UINT32>(pointers.size()), pointers.data());
+}
+
 void Photino::AttachWebView()
 {
 	PCWSTR runtimePath = _webview2RuntimePath.empty() ? nullptr : _webview2RuntimePath.c_str();
@@ -1039,6 +1061,13 @@ void Photino::AttachWebView()
 	auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
 	if (startupString.length() > 0)
 		options->put_AdditionalBrowserArguments(startupString.c_str());
+
+	HRESULT schemeResult = RegisterCustomSchemes(options.Get(), _customSchemeNames);
+	if (FAILED(schemeResult))
+	{
+		FailStartup(schemeResult);
+		return;
+	}
 
 	HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(runtimePath, _temporaryFilesPath.empty() ? nullptr : _temporaryFilesPath.c_str(), options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(

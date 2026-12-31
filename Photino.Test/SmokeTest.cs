@@ -12,6 +12,101 @@ internal static class SmokeTest
     [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern void Photino_SendDocumentMessage_win32_v1(IntPtr hwnd, ulong id, [MarshalAs(UnmanagedType.LPUTF8Str)] string message);
 
+    public static void RunMessageStress()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("This test exercises Windows message dispatch.");
+
+        const int batches = 1000;
+        const int batchSize = 100;
+        const string page = """
+            <script>
+            window.external.receiveMessage(message => window.external.sendMessage(message));
+            window.external.sendMessage("ready");
+            </script>
+            """;
+
+        var uiThread = Environment.CurrentManagedThreadId;
+        var window = new PhotinoWindow().SetTemporaryFilesPath(SmokeProfile).SetLogVerbosity(0).SetNotificationsEnabled(false);
+        var payload = new string('x', 8191) + "✓";
+        var received = 0;
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        using var timeout = new Timer(_ =>
+        {
+            Console.Error.WriteLine($"Message stress test timed out after {received} replies.");
+            Environment.Exit(1);
+        }, null, TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+
+        window.RegisterWebMessageReceivedHandler((_, message) =>
+        {
+            if (message != "ready")
+            {
+                if (message != payload) throw new InvalidOperationException("Unexpected reply.");
+                received++;
+                if (received % batchSize != 0) return;
+            }
+
+            if (received % 10000 == 0)
+            {
+                process.Refresh();
+                Console.WriteLine($"{received} replies, {process.PrivateMemorySize64 / 1024} KiB host private bytes, {GC.GetTotalMemory(false) / 1024} KiB managed.");
+            }
+
+            if (received == batches * batchSize)
+            {
+                window.Close();
+                return;
+            }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (received == 0) VerifyConcurrentDispatch(window, uiThread);
+
+                    for (var i = 0; i < batchSize; i++)
+                        window.SendWebMessage(payload);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex);
+                    Environment.Exit(1);
+                }
+            });
+        });
+
+        window.LoadRawString(page).WaitForClose();
+        if (received != batches * batchSize) throw new InvalidOperationException("Incomplete message round trip.");
+        Console.WriteLine("Windows message stress test passed.");
+    }
+
+    private static void VerifyConcurrentDispatch(PhotinoWindow window, int uiThread)
+    {
+        var expected = new InvalidOperationException("Expected dispatch failure");
+        try
+        {
+            window.Invoke(() => throw expected);
+            throw new InvalidOperationException("The dispatch exception was lost.");
+        }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, expected))
+        {
+            // The original exception must reach the caller before the next dispatch.
+        }
+
+        Parallel.For(0, 4, worker =>
+        {
+            for (var i = 0; i < 250; i++)
+            {
+                var result = -1;
+                window.Invoke(() =>
+                {
+                    if (Environment.CurrentManagedThreadId != uiThread) throw new InvalidOperationException("Wrong dispatch thread.");
+                    result = worker;
+                });
+                if (result != worker) throw new InvalidOperationException("Cross-thread dispatch returned the wrong result.");
+            }
+        });
+    }
+
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hwnd, [Out] int[] bounds);
 
@@ -55,7 +150,7 @@ internal static class SmokeTest
 
         var title = "Photino ✓";
         window.SetTitle(title);
-        var scheme = PhotinoWindow.IsWindowsPlatform ? "http" : "photino-test";
+        const string scheme = "photino-test";
         window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
         {
             type = "text/html";
