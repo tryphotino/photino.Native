@@ -333,6 +333,19 @@ void Photino::Focus()
         [NSApp activateIgnoringOtherApps:YES];
 }
 
+extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
+{
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        NSAlert* alert = [[[NSAlert alloc] init] autorelease];
+        [alert setAlertStyle:NSAlertStyleWarning];
+        [alert setMessageText:[NSString stringWithUTF8String:title]];
+        [alert setInformativeText:[NSString stringWithUTF8String:message]];
+        [alert runModal];
+    }
+}
+
 void Photino::Close()
 {
     if (_chromeless)
