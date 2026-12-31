@@ -34,7 +34,7 @@ internal static class SmokeTest
 
         var title = "Photino ✓";
         window.SetTitle(title);
-        var scheme = PhotinoWindow.IsWindowsPlatform ? "http" : "photino-test";
+        const string scheme = "photino-test";
         window.RegisterCustomSchemeHandler(scheme, (object sender, string name, string url, out string type) =>
         {
             type = "text/html";

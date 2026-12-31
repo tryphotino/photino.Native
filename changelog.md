@@ -2,6 +2,7 @@
 
 ## 4.1.0
 
+- Windows can now load pages such as `app://localhost/index.html` through custom scheme handlers registered before window creation (#173).
 - On macOS, fullscreen now uses the window’s own display and tracks changes made through system controls so the app can exit fullscreen (#182).
 - On Linux, maximized, minimized, and topmost queries now return false when no native window is available (#175).
 - Restored Country field autofill in the Windows test app by serving the local page through a virtual HTTPS origin.
