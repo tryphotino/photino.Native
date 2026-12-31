@@ -195,6 +195,7 @@ Photino::Photino(PhotinoInitParams* initParams)
     windowDelegate->photino = this;
 
     _window.delegate = windowDelegate;
+    _window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     
     // Set Window options
     [_window setTitle:[NSString stringWithUTF8String:_windowTitle.c_str()]];
@@ -318,6 +319,20 @@ void Photino::ClearBrowserAutoFill()
     //TODO
 }
 
+void Photino::Focus()
+{
+    if (!_window || [[NSApp windows] indexOfObjectIdenticalTo:_window] == NSNotFound) return;
+    if ([_window isMiniaturized]) [_window deminiaturize:nil];
+    [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:_webview];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *))
+        [NSApp activate];
+    else
+#endif
+        [NSApp activateIgnoringOtherApps:YES];
+}
+
 extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
 {
     @autoreleasepool {
@@ -412,7 +427,7 @@ void Photino::GetMediaStreamEnabled(bool* enabled)
 
 void Photino::GetFullScreen(bool* fullScreen)
 {
-    *fullScreen = ([_window.contentView isInFullScreenMode]);
+    *fullScreen = [(WindowDelegate *)_window.delegate fullScreenForWindow:_window];
 }
 
 void Photino::GetMaximized(bool* isMaximized)
@@ -610,10 +625,7 @@ void Photino::SetIconFile(AutoString filename)
 
 void Photino::SetFullScreen(bool fullScreen)
 {
-    if (fullScreen)
-        [_window.contentView enterFullScreenMode: [NSScreen mainScreen] withOptions: nil];
-    else
-        [_window.contentView exitFullScreenModeWithOptions: nil];
+    [(WindowDelegate *)_window.delegate setFullScreen:fullScreen forWindow:_window];
 }
 
 void Photino::SetMinimized(bool minimized)
