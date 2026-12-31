@@ -526,6 +526,13 @@ void Photino::Center()
 	SetPosition(left, top);
 }
 
+extern "C" __declspec(dllexport) void Photino_ShowStartupWarning(AutoString title, AutoString message)
+{
+	const auto caption = Photino::ToUTF16String(title);
+	const auto text = Photino::ToUTF16String(message);
+	MessageBoxW(nullptr, text.c_str(), caption.c_str(), MB_OK | MB_ICONWARNING);
+}
+
 void Photino::Close()
 {
 	PostMessage(_hWnd, WM_CLOSE, NULL, NULL);

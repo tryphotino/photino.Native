@@ -279,6 +279,16 @@ void Photino::ClearBrowserAutoFill()
 	// TODO
 }
 
+extern "C" void Photino_ShowStartupWarning(const char* title, const char* message)
+{
+	if (!gtk_init_check(nullptr, nullptr)) return;
+	auto dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
+		GTK_BUTTONS_OK, "%s", message);
+	gtk_window_set_title(GTK_WINDOW(dialog), title);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
 void Photino::Close()
 {
 	gtk_window_close(GTK_WINDOW(_window));
