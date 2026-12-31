@@ -106,7 +106,7 @@ namespace Photino.NET
                 //.SetUseOsDefaultSize(true)
                 //.SetSize(800, 600)
                 //.SetSize(new Size(800, 600))
-                .SetHeight(600)
+                .SetHeight(900)
                 .SetWidth(800)
                 .Center()
                 //.SetLocation(new Point(50, 50))

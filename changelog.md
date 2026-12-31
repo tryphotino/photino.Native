@@ -2,6 +2,7 @@
 
 ## 5.0.0-alpha.3
 
+- Added commented Photino.Test examples for window sizing, single-instance mode, zoom controls, WebView2 runtime selection, web integration and event handlers.
 - A window with only one startup dimension specified keeps the platform default for the other dimension. Photino.Test now has independent width and height controls.
 - The Photino.Test Icon button switches between the Photino logo and a green checkmark and previews the current window icon.
 - Photino.Test displays the context menu and DevTools states after toggling them. Windows Any CPU builds copy the matching native libraries.
