@@ -2,6 +2,8 @@
 
 ## 4.1.0
 
+- On Windows, explicit window sizes, resize events and size limits now use 96-DPI logical units. Remove manual DPI scaling of these values. Desktop positions remain in pixels (#153).
+- Disabling user zoom on Windows also disables pinch zoom on supported WebView2 runtimes (#153).
 - Linux now applies WebKit settings when creating the view. To request software rendering, set `BrowserControlInitParameters` to `{"hardware-acceleration-policy":"never"}` before opening the window (#141).
 - On Linux, draggable elements can now be dropped even when the app keeps drag state in memory and supplies no browser drag data (#152).
 - Added a Windows `--message-stress` test to exercise concurrent dispatch and track host memory across 100,000 WebView2 message round trips (#171).

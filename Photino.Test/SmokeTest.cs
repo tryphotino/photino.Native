@@ -107,6 +107,19 @@ internal static class SmokeTest
         });
     }
 
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, [Out] int[] bounds);
+
+    private static bool HasWindowSize(PhotinoWindow window, int width, int height)
+    {
+        var bounds = new int[4];
+        if (!GetWindowRect(window.WindowHandle, bounds)) return false;
+        var dpi = window.ScreenDpi;
+        return window.Size == new Size(width, height)
+            && bounds[2] - bounds[0] == (width * dpi + 48) / 96
+            && bounds[3] - bounds[1] == (height * dpi + 48) / 96;
+    }
+
     public static void Run()
     {
         const string message = "Photino round trip ✓";
@@ -126,6 +139,14 @@ internal static class SmokeTest
             .SetMaxSize(1280, 900).SetMaxHeight(800);
         if (window.MinSize != new Point(360, 200) || window.MaxSize != new Point(1280, 800))
             throw new InvalidOperationException("Updating one size limit changed the other dimension.");
+
+        var lastSize = Size.Empty;
+        var sizingVerified = !OperatingSystem.IsWindows();
+        if (OperatingSystem.IsWindows())
+        {
+            window.SetUseOsDefaultSize(false).SetSize(520, 360).SetZoomEnabled(false);
+            window.RegisterSizeChangedHandler((_, size) => lastSize = size);
+        }
 
         var title = "Photino ✓";
         window.SetTitle(title);
@@ -174,7 +195,17 @@ internal static class SmokeTest
             else if (value == "ready")
             {
                 if (OperatingSystem.IsWindows())
+                {
                     initialDocument = Photino_GetDocumentId_win32_v1(window.WindowHandle);
+                    sizingVerified = !window.ZoomEnabled && HasWindowSize(window, 520, 360);
+
+                    window.SetSize(601, 401);
+                    sizingVerified &= HasWindowSize(window, 601, 401) && lastSize == window.Size;
+                    window.SetMinSize(640, 420);
+                    sizingVerified &= HasWindowSize(window, 640, 420);
+                    window.SetMaxSize(680, 460).SetSize(800, 600);
+                    sizingVerified &= HasWindowSize(window, 680, 460);
+                }
                 window.SendWebMessage(message);
             }
             else
@@ -192,6 +223,7 @@ internal static class SmokeTest
             Environment.Exit(1);
         }, null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
         window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
+        if (!sizingVerified) throw new InvalidOperationException("Windows DPI sizing or zoom controls failed.");
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
         VerifyWebObjects(scheme);
