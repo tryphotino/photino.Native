@@ -2,6 +2,7 @@
 
 ## 4.1.0
 
+- macOS apps can add custom menus and nested commands while keeping standard editing and Quit actions. Opening a child window preserves the menu (#43).
 - Added a native startup warning for apps that opt into single-instance mode in Photino.NET (#111).
 - Added `Photino_Focus` to request window activation after returning from another application, restoring minimized windows without normalizing maximized ones (#158).
 - On Windows, explicit window sizes, resize events and size limits now use 96-DPI logical units. Remove manual DPI scaling of these values. Desktop positions remain in pixels (#153).
