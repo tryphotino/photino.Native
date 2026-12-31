@@ -3,7 +3,7 @@
 #include "Photino.Windows.DarkMode.h"
 #include "Photino.Windows.ToastHandler.h"
 
-#include "json.hpp"
+#include "Photino.Menu.h"
 #include <comdef.h>
 #include <Shlwapi.h>
 #include <wrl.h>
@@ -30,6 +30,79 @@ thread_local HWND messageLoopRootWindowHandle;
 static thread_local bool windowDestroyed;
 static thread_local ACTION afterWindowDestroyed;
 thread_local std::map<HWND, Photino*> hwndToPhotino;
+namespace
+{
+	// Install() can run in WindowCreated, before the message loop starts.
+	thread_local HMENU installedMenu = nullptr;
+	thread_local HWND menuWindow = nullptr;
+	thread_local PhotinoMenus::Callback menuCallback = nullptr;
+	thread_local std::vector<std::string> menuCommands;
+
+	bool AppendItems(HMENU menu, const std::vector<PhotinoMenus::Item>& items,
+		std::vector<std::string>& commands)
+	{
+		for (const auto& item : items)
+		{
+			if (item.separator)
+			{
+				if (!AppendMenuW(menu, MF_SEPARATOR, 0, nullptr)) return false;
+				continue;
+			}
+
+			// A single ampersand introduces a Win32 mnemonic. Display JSON titles literally.
+			std::string label;
+			for (char c : item.title)
+			{
+				if (c == '&') label += '&';
+				label += c;
+			}
+			auto title = Photino::ToUTF16String(reinterpret_cast<AutoString>(&label[0]));
+			const UINT flags = item.enabled ? MF_ENABLED : MF_GRAYED;
+			if (item.submenu)
+			{
+				HMENU popup = CreatePopupMenu();
+				if (!popup) return false;
+				if (!AppendItems(popup, item.children, commands) ||
+					!AppendMenuW(menu, flags | MF_POPUP, reinterpret_cast<UINT_PTR>(popup), title.c_str()))
+				{
+					DestroyMenu(popup);
+					return false;
+				}
+			}
+			else
+			{
+				// WM_COMMAND carries a 16-bit menu ID. Reserve zero for non-commands.
+				if (commands.size() >= 0xffff) return false;
+				commands.push_back(item.enabled ? item.id : std::string());
+				if (!AppendMenuW(menu, flags, commands.size(), title.c_str())) return false;
+			}
+		}
+		return true;
+	}
+}
+
+extern "C" __declspec(dllexport) int Photino_SetMenu(const char* definition, PhotinoMenus::Callback callback)
+{
+	if (!menuWindow || GetMenu(menuWindow) != installedMenu) return 0;
+	std::vector<PhotinoMenus::Item> items;
+	if (!PhotinoMenus::Parse(definition, items) || (!items.empty() && !callback)) return 0;
+
+	HMENU next = items.empty() ? nullptr : CreateMenu();
+	std::vector<std::string> commands;
+	HMENU previous = installedMenu;
+	if ((!items.empty() && (!next || !AppendItems(next, items, commands))) || !SetMenu(menuWindow, next))
+	{
+		if (next) DestroyMenu(next);
+		return 0;
+	}
+	installedMenu = next;
+	menuCommands.swap(commands);
+	menuCallback = next ? callback : nullptr;
+	if (previous) DestroyMenu(previous);
+	DrawMenuBar(menuWindow);
+	return 1;
+}
+
 // A window message carries an opaque key. Only the sending thread owns the request.
 struct InvokeRequest {
 	HWND hwnd;
@@ -215,6 +288,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 		return;
 	}
 	hwndToPhotino[_hWnd] = this;
+	if (!_parent && !menuWindow) menuWindow = _hWnd;
 
 	if (initParams->WindowIconFile != NULL)
 	{
@@ -284,6 +358,19 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	switch (uMsg)
 	{
+	case WM_COMMAND:
+	{
+		const UINT command = LOWORD(wParam);
+		if (hwnd == menuWindow && menuCallback && !lParam && !HIWORD(wParam) &&
+			command && command <= menuCommands.size())
+		{
+			// A command handler may replace the menu while it runs.
+			const auto id = menuCommands[command - 1];
+			if (!id.empty()) menuCallback(id.c_str());
+			return 0;
+		}
+		break;
+	}
 	case WM_CREATE: 
 	{
 		EnableDarkMode(hwnd, true);
@@ -382,6 +469,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_DESTROY:
 	{
+		if (hwnd == menuWindow)
+		{
+			auto callback = menuCallback;
+			menuWindow = nullptr;
+			installedMenu = nullptr;
+			menuCallback = nullptr;
+			menuCommands.clear();
+			if (callback) callback(nullptr);
+		}
 		Photino* Photino = hwndToPhotino[hwnd];
 		if (Photino)
 		{
