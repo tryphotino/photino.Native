@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <exception>
 #include "Photino.Dialog.h"
 #include "Photino.h"
 
@@ -5,6 +7,145 @@
 #define EXPORTED __declspec(dllexport)
 #else
 #define EXPORTED
+#endif
+
+#ifndef _WIN32
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace
+{
+    // Only numeric tickets cross the platform event queue. Cancelled tickets are
+    // harmless even if a later window reuses the same native or managed address.
+    std::mutex dispatchMutex;
+    uintptr_t nextTicket = 0;
+    struct WindowState {
+        std::thread::id owner;
+        ACTION cleanup = nullptr;
+        bool closed = false;
+    };
+    struct PendingCall {
+        uintptr_t window;
+        ACTION callback;
+        std::condition_variable signal;
+        bool finished = false;
+        bool executed = false;
+    };
+    std::map<uintptr_t, WindowState> windows;
+    std::map<uintptr_t, PendingCall*> pending;
+
+    void RunTicket(uintptr_t ticket)
+    {
+        std::unique_lock<std::mutex> lock(dispatchMutex);
+        auto it = pending.find(ticket);
+        if (it == pending.end()) return;
+        auto call = it->second;
+        pending.erase(it);
+        lock.unlock();
+        // Once claimed, the caller must wait until its delegate has returned.
+        call->callback();
+        lock.lock();
+        call->finished = call->executed = true;
+        call->signal.notify_one();
+    }
+
+    void FinishClose(uintptr_t token)
+    {
+        std::unique_lock<std::mutex> lock(dispatchMutex);
+        auto it = windows.find(token);
+        if (it == windows.end()) return;
+        auto cleanup = it->second.cleanup;
+        it->second.cleanup = nullptr;
+        lock.unlock();
+        if (cleanup) cleanup();
+    }
+
+    template<void (*Run)(uintptr_t)>
+    void Post(uintptr_t ticket)
+    {
+#ifdef __APPLE__
+        dispatch_async_f(dispatch_get_main_queue(), reinterpret_cast<void*>(ticket),
+            [](void* data) { Run(reinterpret_cast<uintptr_t>(data)); });
+#else
+        g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
+            Run(reinterpret_cast<uintptr_t>(data));
+            return G_SOURCE_REMOVE;
+        }, reinterpret_cast<void*>(ticket), nullptr);
+#endif
+    }
+}
+
+WindowDispatch::WindowDispatch()
+{
+    std::lock_guard<std::mutex> lock(dispatchMutex);
+    token = ++nextTicket;
+    windows.emplace(token, WindowState{std::this_thread::get_id()});
+}
+
+void WindowDispatch::Close()
+{
+    std::lock_guard<std::mutex> lock(dispatchMutex);
+    auto& state = windows.at(token);
+    if (state.closed) return;
+    state.closed = true;
+    for (auto it = pending.begin(); it != pending.end();) {
+        auto call = it->second;
+        if (call->window != token) { ++it; continue; }
+        it = pending.erase(it);
+        call->finished = true;
+        call->signal.notify_one();
+    }
+    if (state.cleanup) Post<FinishClose>(token);
+}
+
+WindowDispatch::~WindowDispatch()
+{
+    Close();
+    std::lock_guard<std::mutex> lock(dispatchMutex);
+    windows.erase(token);
+}
+
+extern "C" uintptr_t Photino_BindWindow_unix_v1(Photino* instance, ACTION cleanup)
+{
+    std::lock_guard<std::mutex> lock(dispatchMutex);
+    auto token = instance->dispatch.token;
+    auto& state = windows.at(token);
+    if (state.closed) return 0;
+    state.cleanup = cleanup;
+    return token;
+}
+
+extern "C" int Photino_WindowOpen_unix_v1(uintptr_t token)
+{
+    std::lock_guard<std::mutex> lock(dispatchMutex);
+    auto it = windows.find(token);
+    return it != windows.end() && !it->second.closed;
+}
+
+extern "C" int Photino_InvokeWindow_unix_v1(uintptr_t token, ACTION callback)
+{
+    std::unique_lock<std::mutex> lock(dispatchMutex);
+    auto it = windows.find(token);
+    if (!callback || it == windows.end() || it->second.closed) return 0;
+    if (it->second.owner == std::this_thread::get_id()) {
+        lock.unlock();
+        callback();
+        return 1;
+    }
+
+    PendingCall call{token, callback};
+    auto ticket = ++nextTicket;
+    pending.emplace(ticket, &call);
+    Post<RunTicket>(ticket);
+    call.signal.wait(lock, [&] { return call.finished; });
+    return call.executed;
+}
+
+void Photino::Invoke(ACTION callback)
+{
+    Photino_InvokeWindow_unix_v1(dispatch.token, callback);
+}
 #endif
 
 static thread_local const char* messageSource;
@@ -16,7 +157,7 @@ void DeliverWebMessage(WebMessageReceivedCallback callback, AutoString message, 
 		~RestoreSource() { messageSource = previous; }
 	} restore{messageSource};
 	messageSource = source;
-	callback(message);
+	if (callback) callback(message);
 }
 
 std::string Photino::CallWebObject(const char* source, const char* request)
@@ -33,8 +174,15 @@ std::string Photino::CallWebObject(const char* source, const char* request)
 	return result;
 }
 
+static thread_local char startupError[512];
+
 extern "C"
 {
+	EXPORTED const char* Photino_GetStartupError_v1()
+	{
+		return startupError[0] ? startupError : nullptr;
+	}
+
 	EXPORTED void Photino_SetWebObjectHandler_v1(Photino* instance, WebObjectCallback callback)
 	{
 		if (instance) instance->SetWebObjectHandler(callback);
@@ -79,20 +227,32 @@ extern "C"
 
 	EXPORTED Photino* Photino_ctor(PhotinoInitParams* initParams)
 	{
+		startupError[0] = '\0';
 		if (!initParams || initParams->Size != sizeof(PhotinoInitParams))
-			return nullptr;
-		if (!initParams->StartUrl && !initParams->StartString)
-			return nullptr;
-		auto instance = new Photino(initParams);
+			std::snprintf(startupError, sizeof startupError, "Photino initialization parameters have an incompatible size.");
+		else if ((!initParams->StartUrl || !*initParams->StartUrl) && (!initParams->StartString || !*initParams->StartString))
+			std::snprintf(startupError, sizeof startupError, "Specify a non-empty start URL or HTML document.");
+		else try {
+			auto instance = new Photino(initParams);
 #ifdef _WIN32
-		if (FAILED(instance->StartupResult())) {
-			auto error = instance->StartupResult();
-			delete instance;
-			SetLastError(static_cast<DWORD>(error));
-			return nullptr;
-		}
+			if (FAILED(instance->StartupResult())) {
+				auto error = instance->StartupResult();
+				delete instance;
+				std::snprintf(startupError, sizeof startupError, "Window creation failed (HRESULT 0x%08lx).", static_cast<unsigned long>(error));
+				SetLastError(static_cast<DWORD>(error));
+				return nullptr;
+			}
 #endif
-		return instance;
+			return instance;
+		} catch (const std::exception& ex) {
+			std::snprintf(startupError, sizeof startupError, "%s", ex.what());
+		} catch (...) {
+			std::snprintf(startupError, sizeof startupError, "Unknown error while creating the native window.");
+		}
+#ifdef _WIN32
+		SetLastError(static_cast<DWORD>(E_INVALIDARG));
+#endif
+		return nullptr;
 	}
 
 	EXPORTED void Photino_dtor(Photino* instance)

@@ -103,6 +103,12 @@
     photino->InvokeRestored();
 }
 
+- (void)windowWillClose:(NSNotification *)notification
+{
+    photino->WindowWillClose();
+    [(NSWindow *)notification.object setDelegate:nil];
+}
+
 - (BOOL)windowShouldClose:(NSWindow *)sender
 {
     return !photino->InvokeClose();

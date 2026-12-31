@@ -3,7 +3,8 @@
 #include "Photino.Dialog.h"
 #include <algorithm>
 #include <mutex>
-#include <condition_variable>
+#include <stdexcept>
+#include <memory>
 #include <X11/Xlib.h>
 #include <webkit2/webkit2.h>
 #include <JavaScriptCore/JavaScript.h>
@@ -29,6 +30,8 @@ using json = nlohmann::json;
 
 namespace
 {
+	unsigned notificationUsers = 0;
+	bool ownsNotifications = false;
 	thread_local GtkWidget* menuLayout = nullptr;
 	thread_local GtkWidget* menuBar = nullptr;
 	thread_local PhotinoMenus::Callback menuCallback = nullptr;
@@ -89,15 +92,6 @@ extern "C" int Photino_SetMenu(const char* definition, PhotinoMenus::Callback ca
 	return 1;
 }
 
-std::mutex invokeLockMutex;
-
-struct InvokeWaitInfo
-{
-	ACTION callback;
-	std::condition_variable completionNotifier;
-	bool isCompleted;
-};
-
 // window size or position changed
 gboolean on_configure_event(GtkWidget *widget, GdkEvent *event, gpointer self);
 gboolean on_window_state_event(GtkWidget *widget, GdkEventWindowState *event, gpointer self);
@@ -111,22 +105,13 @@ gboolean on_webview_context_menu(WebKitWebView *web_view,
 								 gpointer user_data);
 gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest *request, gpointer user_data);
 
-Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
+Photino::Photino(PhotinoInitParams *initParams) : Photino()
 {
 	// It makes xlib thread safe.
 	// Needed for get_position.
 	XInitThreads();
-	gtk_init(0, NULL);
-	notify_init(initParams->Title);
-
-	if (initParams->Size != sizeof(PhotinoInitParams))
-	{
-		GtkWidget *dialog = gtk_message_dialog_new(
-			nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Initial parameters passed are %i bytes, but expected %lu bytes.", initParams->Size, sizeof(PhotinoInitParams));
-		gtk_dialog_run(GTK_DIALOG(dialog));
-		gtk_widget_destroy(dialog);
-		exit(0);
-	}
+	if (!gtk_init_check(nullptr, nullptr))
+		throw std::runtime_error("GTK could not connect to a display.");
 
 	_windowTitle = initParams->Title ? initParams->Title : "";
 	_startUrl = initParams->StartUrl ? initParams->StartUrl : "";
@@ -176,6 +161,10 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 	_parent = initParams->ParentInstance;
 
 	_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+	if (!notificationUsers && !notify_is_initted())
+		ownsNotifications = notify_init(_windowTitle.empty() ? "Photino" : _windowTitle.c_str());
+	++notificationUsers;
+	_ownsNotificationRef = true;
 	_dialog = new PhotinoDialog();
 
 	if (initParams->FullScreen)
@@ -231,6 +220,16 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 
 	g_signal_connect(_window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer data) {
 		auto self = static_cast<Photino*>(data);
+		self->dispatch.Close();
+		if (self->_webview) {
+			auto manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(self->_webview));
+			g_signal_handlers_disconnect_by_data(manager, self);
+			g_signal_handlers_disconnect_by_data(manager, reinterpret_cast<gpointer>(self->_webMessageReceivedCallback));
+			g_signal_handlers_disconnect_by_data(self->_webview, self);
+			g_object_set_data(G_OBJECT(self->_webview), "photino-window", nullptr);
+			self->_webview = nullptr;
+		}
+		g_signal_handlers_disconnect_by_data(self->_window, self);
 		self->_window = nullptr;
 		if (self->_mainLoop) g_main_loop_quit(self->_mainLoop);
 	}), this);
@@ -295,9 +294,13 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 
 Photino::~Photino()
 {
-	delete _dialog;
-	notify_uninit();
+	dispatch.Close();
 	if (_window) gtk_widget_destroy(_window);
+	delete _dialog;
+	if (_ownsNotificationRef && --notificationUsers == 0 && ownsNotifications) {
+		notify_uninit();
+		ownsNotifications = false;
+	}
 }
 
 void Photino::Center()
@@ -362,7 +365,7 @@ extern "C" void Photino_ShowStartupWarning(const char* title, const char* messag
 
 void Photino::Close()
 {
-	gtk_window_close(GTK_WINDOW(_window));
+	if (_window) gtk_window_close(GTK_WINDOW(_window));
 }
 
 void Photino::GetTransparentEnabled(bool *enabled)
@@ -382,6 +385,7 @@ void Photino::GetZoomEnabled(bool *enabled)
 
 void Photino::GetDevToolsEnabled(bool *enabled)
 {
+	if (!_webview) { *enabled = false; return; }
 	WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(_webview));
 	_devToolsEnabled = webkit_settings_get_enable_developer_extras(settings);
 	*enabled = _devToolsEnabled;
@@ -519,6 +523,7 @@ void Photino::GetTopmost(bool *topmost)
 
 void Photino::GetZoom(int *zoom)
 {
+	if (!_webview) { *zoom = 100; return; }
 	double rawValue = 0;
 	rawValue = webkit_web_view_get_zoom_level(WEBKIT_WEB_VIEW(_webview));
 	rawValue = (rawValue * 100.0) + 0.5;
@@ -527,11 +532,13 @@ void Photino::GetZoom(int *zoom)
 
 void Photino::NavigateToString(AutoString content)
 {
+	if (!_webview) return;
 	webkit_web_view_load_html(WEBKIT_WEB_VIEW(_webview), content, NULL);
 }
 
 void Photino::NavigateToUrl(AutoString url)
 {
+	if (!_webview) return;
 	webkit_web_view_load_uri(WEBKIT_WEB_VIEW(_webview), url);
 }
 
@@ -542,6 +549,7 @@ void Photino::Restore()
 
 void Photino::SendWebMessage(AutoString message)
 {
+	if (!_webview) return;
 	std::string script = "__dispatchMessageCallback(" + json(std::string(message)).dump() + ")";
 	webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(_webview), script.c_str(), -1,
 		nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -559,6 +567,7 @@ void Photino::SetZoomEnabled(bool enabled)
 
 void Photino::SetDevToolsEnabled(bool enabled)
 {
+	if (!_webview) return;
 	_devToolsEnabled = enabled;
 	WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(_webview));
 	webkit_settings_set_enable_developer_extras(settings, _devToolsEnabled);
@@ -646,12 +655,14 @@ void Photino::SetTopmost(bool topmost)
 
 void Photino::SetZoom(int zoom)
 {
+	if (!_webview) return;
 	double newZoom = zoom / 100.0;
 	webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(_webview), newZoom);
 }
 
 void Photino::SetTransparentEnabled(bool enabled)
 {
+	if (!_webview) return;
 	_transparentEnabled = enabled;
 
 	gtk_window_set_decorated(GTK_WINDOW(_window), !enabled);	//hide/show window chrome
@@ -710,31 +721,6 @@ void Photino::GetAllMonitors(GetAllMonitorsCallback callback)
 				break;
 		}
 	}
-}
-
-static gboolean invokeCallback(gpointer data)
-{
-	InvokeWaitInfo *waitInfo = (InvokeWaitInfo *)data;
-	waitInfo->callback();
-	{
-		std::lock_guard<std::mutex> guard(invokeLockMutex);
-		waitInfo->isCompleted = true;
-		waitInfo->completionNotifier.notify_one();
-	}
-	return false;
-}
-
-void Photino::Invoke(ACTION callback)
-{
-	InvokeWaitInfo waitInfo = {};
-	waitInfo.callback = callback;
-	gdk_threads_add_idle(invokeCallback, &waitInfo);
-
-	// Block until the callback is actually executed and completed
-	// TODO: Add return values, exception handling, etc.
-	std::unique_lock<std::mutex> uLock(invokeLockMutex);
-	waitInfo.completionNotifier.wait(uLock, [&]
-									 { return waitInfo.isCompleted; });
 }
 
 // Private methods
@@ -799,11 +785,10 @@ void Photino::Show(bool isAlreadyShown)
 {
 	if (!_webview)
 	{
-		struct sigaction old_action;
-		sigaction(SIGCHLD, NULL, &old_action);
-		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
-		// Give WebKit its acceleration policy before it initializes the view.
 		WebKitSettings* settings = create_webkit_settings();
+		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
+		struct sigaction old_action{};
+		const bool restoreSignal = sigaction(SIGCHLD, nullptr, &old_action) == 0;
 		_webview = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,
 			"user-content-manager", contentManager, "settings", settings, nullptr));
 		g_object_unref(settings);
@@ -902,15 +887,7 @@ void Photino::Show(bool isAlreadyShown)
 			Photino::NavigateToUrl(_startUrl.data());
 		else if (!_startString.empty())
 			Photino::NavigateToString(_startString.data());
-		else
-		{
-			GtkWidget *dialog = gtk_message_dialog_new(
-				nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Neither StartUrl not StartString was specified");
-			gtk_dialog_run(GTK_DIALOG(dialog));
-			gtk_widget_destroy(dialog);
-			exit(0);
-		}
-		sigaction(SIGCHLD, &old_action, NULL);
+		if (restoreSignal) sigaction(SIGCHLD, &old_action, nullptr);
 	}
 
 	gtk_widget_show_all(_window);
@@ -989,76 +966,56 @@ WebKitSettings* Photino::create_webkit_settings()
 		// "hardware_acceleration_policy", WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,	// default: WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
 		NULL); // NULL terminates the list
 
-	if (!_browserControlInitParameters.empty())
-		Photino::set_webkit_customsettings(settings);		//if any custom init parameters were passed, set them now.
-
-	return settings;
+	std::unique_ptr<WebKitSettings, decltype(&g_object_unref)> owned(settings, g_object_unref);
+	if (!_browserControlInitParameters.empty()) set_webkit_customsettings(settings);
+	return owned.release();
 }
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
 {
-	//parse the JSON out of _browserControlInitParameters
-	json data = json::parse(_browserControlInitParameters);
-	for (auto it = data.begin(); it != data.end(); ++it)
-	{
-		json key = it.key();
-		json value = it.value();
+	auto data = json::parse(_browserControlInitParameters, nullptr, false);
+	if (!data.is_object()) throw std::invalid_argument("WebKit settings must be a JSON object.");
+	for (const auto& entry : data.items()) {
+		auto name = entry.key();
+		if (name.rfind("set_", 0) == 0) name.erase(0, 4);
+		std::replace(name.begin(), name.end(), '_', '-');
+		auto spec = g_object_class_find_property(G_OBJECT_GET_CLASS(settings), name.c_str());
+		if (name.find('\0') != std::string::npos || !spec || !(spec->flags & G_PARAM_WRITABLE) || (spec->flags & G_PARAM_CONSTRUCT_ONLY))
+			throw std::invalid_argument("Unknown or read-only WebKit setting: " + name);
 
-		if (value.is_string() && (it.key() == "hardware-acceleration-policy" || it.key() == "hardware_acceleration_policy"))
-		{
-			const auto& name = value.get_ref<const std::string&>();
-			auto policies = G_ENUM_CLASS(g_type_class_ref(WEBKIT_TYPE_HARDWARE_ACCELERATION_POLICY));
-			auto policy = g_enum_get_value_by_nick(policies, name.c_str());
-			if (!policy) policy = g_enum_get_value_by_name(policies, name.c_str());
-			if (policy)
-				webkit_settings_set_hardware_acceleration_policy(settings, static_cast<WebKitHardwareAccelerationPolicy>(policy->value));
-			else
-				g_warning("Unknown WebKit hardware acceleration policy: %s", name.c_str());
-			g_type_class_unref(policies);
-			continue;
-		}
+		const auto& value = entry.value();
+		const auto type = G_PARAM_SPEC_VALUE_TYPE(spec);
+		struct Property {
+			GValue data = G_VALUE_INIT;
+			~Property() { g_value_unset(&data); }
+		} property;
+		auto dest = g_value_init(&property.data, type);
+		auto invalid = [&] { return std::invalid_argument("Invalid WebKit setting value: " + name); };
+		if (type == G_TYPE_BOOLEAN && value.is_boolean())
+			g_value_set_boolean(dest, value.get<bool>());
+		else if (type == G_TYPE_STRING && value.is_string())
+			g_value_set_string(dest, value.get_ref<const std::string&>().c_str());
+		else if (type == G_TYPE_UINT && value.is_number_unsigned() && value <= G_MAXUINT)
+			g_value_set_uint(dest, value.get<unsigned>());
+		else if (type == G_TYPE_INT && value.is_number_integer() && value >= G_MININT && value <= G_MAXINT)
+			g_value_set_int(dest, value.get<int>());
+		else if (type == G_TYPE_DOUBLE && value.is_number())
+			g_value_set_double(dest, value.get<double>());
+		else if (G_TYPE_IS_ENUM(type)) {
+			auto values = G_PARAM_SPEC_ENUM(spec)->enum_class;
+			GEnumValue* item = nullptr;
+			if (value.is_string()) {
+				auto text = value.get_ref<const std::string&>().c_str();
+				item = g_enum_get_value_by_nick(values, text);
+				if (!item) item = g_enum_get_value_by_name(values, text);
+			} else if (value.is_number_integer() && value >= G_MININT && value <= G_MAXINT)
+				item = g_enum_get_value(values, value.get<int>());
+			if (!item) throw invalid();
+			g_value_set_enum(dest, item->value);
+		} else throw invalid();
 
-		// Use g_object_set_property to set the property on the settings object
-		// instead of relying on the webkit2gtk API to set the properties.
-		// https://docs.gtk.org/gobject/method.Object.set_property.html
-        gchar* propertyName = g_strdup(key.get<std::string>().c_str());
-        GValue* propertyValue = g_new0(GValue, 1);
-
-        if (value.is_string())
-		{
-            g_value_init(propertyValue, G_TYPE_STRING);
-            g_value_set_string(propertyValue, value.get<std::string>().c_str());
-		}
-		else if (value.is_boolean())
-		{
-            g_value_init(propertyValue, G_TYPE_BOOLEAN);
-            g_value_set_boolean(propertyValue, value.get<bool>());
-		}
-		else if (value.is_number_integer())
-		{
-            g_value_init(propertyValue, G_TYPE_INT);
-            g_value_set_int(propertyValue, value.get<int>());
-		}
-		else if (value.is_number_float())
-		{
-            g_value_init(propertyValue, G_TYPE_DOUBLE);
-            g_value_set_double(propertyValue, value.get<double>());
-		}
-		else
-		{
-			// Throw an error
-			GtkWidget* dialog = gtk_message_dialog_new(
-				nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Invalid value type for key: %s", propertyName);
-			gtk_dialog_run(GTK_DIALOG(dialog));
-			gtk_widget_destroy(dialog);
-			exit(0);
-		}
-
-    	g_object_set_property(G_OBJECT(settings), propertyName, propertyValue);
-
-        g_value_unset(propertyValue);
-        g_free(propertyValue);
-        g_free(propertyName);
+		if (g_param_value_validate(spec, dest)) throw invalid();
+		g_object_set_property(G_OBJECT(settings), name.c_str(), dest);
 	}
 }
 

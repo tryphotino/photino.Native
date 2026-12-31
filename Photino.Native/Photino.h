@@ -1,10 +1,12 @@
 #pragma once
 #include <string>
+#include <cstdint>
 
 #ifdef _WIN32
 #include <Windows.h>
 #include <memory>
 #include <wil/com.h>
+#include <wil/resource.h>
 #include <WebView2.h>
 typedef wchar_t *AutoString;
 using NativeString = std::wstring;
@@ -123,9 +125,21 @@ struct PhotinoInitParams
 	int Size;
 };
 
+#ifndef _WIN32
+struct WindowDispatch {
+    uintptr_t token;
+    WindowDispatch();
+    ~WindowDispatch();
+    WindowDispatch(const WindowDispatch&) = delete;
+    WindowDispatch& operator=(const WindowDispatch&) = delete;
+    void Close();
+};
+#endif
+
 class Photino
 {
 private:
+	Photino() = default;
 	WebMessageReceivedCallback _webMessageReceivedCallback;
 	WebObjectCallback _webObjectCallback = nullptr;
 	MovedCallback _movedCallback;
@@ -168,6 +182,8 @@ private:
 #ifdef _WIN32
 	static HINSTANCE _hInstance;
 	HWND _hWnd = nullptr;
+	wil::unique_hicon _smallIcon;
+	wil::unique_hicon _largeIcon;
 	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
 	uint64_t _documentId = 0;
 	HRESULT _startupResult = S_OK;
@@ -175,23 +191,31 @@ private:
 	wil::com_ptr<ICoreWebView2> _webviewWindow;
 	wil::com_ptr<ICoreWebView2Controller> _webviewController;
 	HRESULT HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args, const char* source);
-	bool EnsureWebViewIsInstalled();
-	bool InstallWebView2();
+	HRESULT EnsureWebViewIsInstalled();
+	HRESULT InstallWebView2();
+	HRESULT ConfigureWebView();
 	void AttachWebView();
 	bool ToWide(PhotinoInitParams* params);
 	
 #elif __linux__
 	// GtkWidget* _window;
-	GtkWidget *_webview;
+	GtkWidget *_webview = nullptr;
+	bool _ownsNotificationRef = false;
 	GdkGeometry _hints{};
 	GMainLoop* _mainLoop = nullptr;
 	static void HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointer userData);
 	void AddCustomSchemeHandlers();
 	bool _isFullScreen;
 #elif __APPLE__
-	NSWindow *_window;
-	WKWebView *_webview;
-	WKWebViewConfiguration *_webviewConfiguration;
+	void InitializeMac(PhotinoInitParams* initParams);
+	NSWindow *_window = nil;
+	WKWebView *_webview = nil;
+	WKWebViewConfiguration *_webviewConfiguration = nil;
+	id _windowDelegate = nil;
+	id _navigationDelegate = nil;
+	id _uiDelegate = nil;
+	bool _running = false;
+	bool _windowClosed = false;
 	
 	bool _chromeless;
 
@@ -217,6 +241,9 @@ private:
 #endif
 
 public:
+#ifndef _WIN32
+    WindowDispatch dispatch;
+#endif
 	void SetWebObjectHandler(WebObjectCallback handler) { _webObjectCallback = handler; }
 	std::string CallWebObject(const char* source, const char* request);
 	bool _contextMenuEnabled;
@@ -242,7 +269,7 @@ public:
 #elif __linux__
 	WebKitSettings* create_webkit_settings();
 	void set_webkit_customsettings(WebKitSettings* settings);
-	GtkWidget *_window;
+	GtkWidget *_window = nullptr;
 	int _lastHeight = 0;
 	int _lastWidth = 0;
 	int _lastTop = 0;
@@ -252,6 +279,7 @@ public:
 	int _maxWidth;
 	int _maxHeight;
 #elif __APPLE__
+	void WindowWillClose();
 	static void Register();
 #endif
 

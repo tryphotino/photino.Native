@@ -110,6 +110,36 @@ internal static class SmokeTest
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hwnd, [Out] int[] bounds);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr ReadIcon(IntPtr window, uint message, IntPtr kind, IntPtr unused);
+
+    private static bool VerifyIconOwnership(PhotinoWindow window)
+    {
+        const uint userObjects = 1;
+        const uint getIcon = 0x007F;
+        var handle = window.WindowHandle;
+        var first = Path.Combine(AppContext.BaseDirectory, "wwwroot", "photino-logo.ico");
+        var second = Path.Combine(AppContext.BaseDirectory, "wwwroot", "test-check.ico");
+        window.SetIconFile(first);
+        var before = GetGuiResources(new IntPtr(-1), userObjects);
+
+        for (var index = 0; index < 100; index++)
+        {
+            var small = ReadIcon(handle, getIcon, IntPtr.Zero, IntPtr.Zero);
+            var large = ReadIcon(handle, getIcon, new IntPtr(1), IntPtr.Zero);
+            window.SetIconFile(index % 2 == 0 ? second : first);
+            if (small == IntPtr.Zero || large == IntPtr.Zero) return false;
+            if (small == ReadIcon(handle, getIcon, IntPtr.Zero, IntPtr.Zero) || large == ReadIcon(handle, getIcon, new IntPtr(1), IntPtr.Zero)) return false;
+        }
+
+        var after = GetGuiResources(new IntPtr(-1), userObjects);
+        Console.WriteLine($"USER objects across 100 icon changes {before} -> {after}");
+        return before > 0 && after > 0 && after <= before + 4;
+    }
+
     private static bool HasWindowSize(PhotinoWindow window, int width, int height)
     {
         var bounds = new int[4];
@@ -166,6 +196,7 @@ internal static class SmokeTest
             return null;
         });
 
+        var iconsVerified = !OperatingSystem.IsWindows();
         var settingsStep = 0;
         var settingsVerified = true;
         ulong initialDocument = 0;
@@ -210,6 +241,7 @@ internal static class SmokeTest
                         return;
                     }
 
+                    iconsVerified = VerifyIconOwnership(window);
                     initialDocument = Photino_GetDocumentId_win32_v1(window.WindowHandle);
                     sizingVerified = !window.ZoomEnabled && HasWindowSize(window, 520, 360);
 
@@ -239,14 +271,16 @@ internal static class SmokeTest
             Environment.Exit(1);
         }, null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
         window.Load(new Uri($"{scheme}://localhost/index.html")).WaitForClose();
+        if (!iconsVerified) throw new InvalidOperationException("Window icons were not replaced or USER objects accumulated.");
         if (!settingsVerified) throw new InvalidOperationException("Windows context menu or DevTools settings did not survive navigation.");
         if (!sizingVerified) throw new InvalidOperationException("Windows DPI sizing or zoom controls failed.");
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
         VerifyWebObjects(scheme);
+        VerifyStartupFailure();
+        VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
         {
-            VerifyChildLifetime();
             var invalid = new PhotinoWindow().Win32SetWebView2Path(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
             try
             {
@@ -258,6 +292,27 @@ internal static class SmokeTest
         }
         Console.WriteLine("Photino desktop smoke test passed.");
     }
+
+    private static void VerifyStartupFailure()
+    {
+        var window = new PhotinoWindow().SetLogVerbosity(0).SetNotificationsEnabled(false);
+        // Oversized NavigateToString fails in the asynchronous controller callback.
+        if (OperatingSystem.IsWindows())
+            window.SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "InvalidDocument.WebView2")).LoadRawString(new string('x', 3 * 1024 * 1024));
+        else
+            window.SetBrowserControlInitParameters("{").LoadRawString("<p>Invalid preferences</p>");
+
+        try
+        {
+            window.WaitForClose();
+            throw new InvalidOperationException("The invalid startup request succeeded.");
+        }
+        catch (ApplicationException ex) when (OperatingSystem.IsWindows() ? ex.InnerException is ArgumentException : ex.InnerException?.Message.Contains("JSON object") == true)
+        {
+            // The next test must be able to open a fresh root window in this process.
+        }
+    }
+
     private static void VerifyWebObjects(string scheme)
     {
         var trusted = new Uri($"{scheme}://localhost/");
@@ -326,10 +381,11 @@ internal static class SmokeTest
             .SetNotificationsEnabled(false)
             .SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "ChildWindow.WebView2"))
             .SetUserAgent("Custom Photino User Agent");
-        bool childReceived = false;
+        var childReceived = false;
+        PhotinoWindow child = null;
         root.RegisterWebMessageReceivedHandler((_, _) =>
         {
-            var child = Program.CreateChildWindow(root);
+            child = Program.CreateChildWindow(root);
             child.RegisterWebMessageReceivedHandler((_, _) =>
             {
                 childReceived = true;
@@ -341,12 +397,24 @@ internal static class SmokeTest
         });
         root.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();
         if (!childReceived) throw new InvalidOperationException("The child WebView callback was lost.");
-        try
+
+        foreach (var closed in new[] { root, child })
         {
-            root.Invoke(() => throw new InvalidOperationException("Dispatched after window destruction."));
-            throw new InvalidOperationException("Dispatch after shutdown succeeded.");
+            var rejected = Task.Run(() =>
+            {
+                try
+                {
+                    closed.Invoke(() => throw new InvalidOperationException("Dispatched after window destruction."));
+                    return false;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return true;
+                }
+            });
+
+            if (!rejected.Wait(TimeSpan.FromSeconds(3)) || !rejected.Result) throw new InvalidOperationException("Closed window dispatch was not rejected.");
         }
-        catch (ObjectDisposedException) { }
     }
 
 }

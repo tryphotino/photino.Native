@@ -19,7 +19,8 @@
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
     //NSLog(@"applicationShouldTerminateAfterLastWindowClosed fired!");
-    return true;
+    // The Photino root window stops the run loop so managed cleanup can run.
+    return NO;
 }
 
 - (void)dealloc {

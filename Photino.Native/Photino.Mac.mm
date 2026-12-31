@@ -8,6 +8,7 @@
 #include "Photino.Mac.NSWindowBorderless.h"
 #include "Photino.Mac.NavigationDelegate.h"
 #include <vector>
+#include <stdexcept>
 
 #include "json.hpp"
 
@@ -33,6 +34,8 @@ using PhotinoMenuAction = void (*)(const char*);
         handler([[self representedObject] UTF8String]);
 }
 @end
+
+static PhotinoMenuAction installedMenuHandler = nullptr;
 
 static bool BuildPhotinoMenu(NSMenu* menu, NSArray* items, PhotinoMenuAction callback, bool root, NSUInteger depth)
 {
@@ -96,6 +99,7 @@ extern "C" int Photino_SetMenu_mac(const char* definition, PhotinoMenuAction cal
             [pending removeItem:item];
             [main addItem:item];
         }
+        installedMenuHandler = items.count ? callback : nullptr;
         return 1;
     }
 }
@@ -115,15 +119,9 @@ extern "C" int Photino_SetMenu_mac(const char* definition, PhotinoMenuAction cal
 
 //Creates an instance of the 'application' under which, all windows will run
 //Only called once!
-void Photino::Register()
+static void RegisterApplication()
 {
-    // Registration also runs for child windows. Keep the application menu and its commands.
-    static bool registered = false;
-    if (registered) return;
-    registered = true;
-    [NSAutoreleasePool new];
-
-    AppDelegate *appDelegate = [[[AppDelegate alloc] init] autorelease];
+    static AppDelegate *appDelegate = [AppDelegate new];
 
     NSApplication *application = [NSApplication sharedApplication];
     [application setDelegate: appDelegate];
@@ -204,7 +202,30 @@ void Photino::Register()
     [NSApp setMainMenu: mainMenu];
 }
 
-Photino::Photino(PhotinoInitParams* initParams)
+void Photino::Register()
+{
+    static bool registered = false;
+    if (registered || ![NSThread isMainThread]) return;
+    @autoreleasepool {
+        RegisterApplication();
+        registered = true;
+    }
+}
+
+Photino::Photino(PhotinoInitParams* initParams) : Photino()
+{
+    if (![NSThread isMainThread]) throw std::runtime_error("Create AppKit windows on the main thread.");
+    @autoreleasepool {
+        @try {
+            Register();
+            InitializeMac(initParams);
+        } @catch (NSException *exception) {
+            throw std::runtime_error(exception.reason.UTF8String ?: "AppKit window initialization failed.");
+        }
+    }
+}
+
+void Photino::InitializeMac(PhotinoInitParams* initParams)
 {
 	_windowTitle = initParams->Title ? initParams->Title : "";
 	_startUrl = initParams->StartUrl ? initParams->StartUrl : "";
@@ -293,7 +314,10 @@ Photino::Photino(PhotinoInitParams* initParams)
     _transparentEnabled = initParams->Transparent;
 
     // Set Window Delegate
+    if (!_window) throw std::runtime_error("Failed to create the AppKit window.");
+    [_window setReleasedWhenClosed:NO];
     WindowDelegate *windowDelegate = [WindowDelegate new];
+    _windowDelegate = windowDelegate;
     windowDelegate->photino = this;
 
     _window.delegate = windowDelegate;
@@ -331,12 +355,7 @@ Photino::Photino(PhotinoInitParams* initParams)
         AddCustomScheme(scheme.data(), _customSchemeCallback);
     }
 
-    // Create WebView
-    AttachWebView();
-
-    // Set initialized WebKit (Configuration) options
-    SetUserAgent(initParams->UserAgent);
-    SetZoom(initParams->Zoom);
+    // WKWebView copies the configuration at creation. Validate preferences first.
     
     SetPreference(@"developerExtrasEnabled", initParams->DevToolsEnabled ? @YES : @NO);
     SetPreference(@"allowFileAccessFromFileURLs", initParams->FileSystemAccessEnabled ? @YES : @NO);
@@ -355,53 +374,72 @@ Photino::Photino(PhotinoInitParams* initParams)
     SetPreference(@"notificationsEnabled", @YES);
     SetPreference(@"screenCaptureEnabled", @YES);
 
-    if (initParams->BrowserControlInitParameters != NULL)
+    if (initParams->BrowserControlInitParameters && *initParams->BrowserControlInitParameters)
     {
-        // Set initialized WebKit (Configuration) options
-        json wkPreferences = json::parse(initParams->BrowserControlInitParameters);
-
-        // Iterate over wkPreferences json object and set preferences
-        for (json::iterator it = wkPreferences.begin(); it != wkPreferences.end(); ++it)
+        auto settings = json::parse(initParams->BrowserControlInitParameters, nullptr, false);
+        if (!settings.is_object()) throw std::invalid_argument("WebKit preferences must be a JSON object.");
+        for (const auto& entry : settings.items())
         {
-            json key = it.key();
-            json value = it.value();
-            
-            NSString *preferenceKey = [NSString stringWithUTF8String: (char*)key.get<std::string>().c_str()];
-
-            if (value.is_number_integer())
-            {
-                SetPreference(preferenceKey, [NSNumber numberWithInt: value]);
-            }
-            else if (value.is_number_float())
-            {
-                SetPreference(preferenceKey, [NSNumber numberWithDouble: value]);
-            }
-            else if (value.is_boolean())
-            {
-                SetPreference(preferenceKey, [NSNumber numberWithBool: value]);
-            }
-            else if (value.is_string())
-            {
-                NSString *preferenceValue = [NSString stringWithUTF8String: (char*)value.get<std::string>().c_str()];
-                SetPreference(preferenceKey, preferenceValue);
-            }
+            if (entry.key().empty() || entry.key().find('\0') != std::string::npos)
+                throw std::invalid_argument("Invalid WebKit preference key.");
+            NSString *key = [NSString stringWithUTF8String:entry.key().c_str()];
+            const auto& value = entry.value();
+            id current = [_webviewConfiguration.preferences valueForKey:key];
+            if (value.is_string() && (!current || [current isKindOfClass:[NSString class]]))
+                SetPreference(key, [NSString stringWithUTF8String:value.get_ref<const std::string&>().c_str()]);
+            else if ([current isKindOfClass:[NSNumber class]] && value.is_boolean())
+                SetPreference(key, [NSNumber numberWithBool:value.get<bool>()]);
+            else if ([current isKindOfClass:[NSNumber class]] && value.is_number())
+                SetPreference(key, [NSNumber numberWithDouble:value.get<double>()]);
+            else
+                throw std::invalid_argument("Invalid WebKit preference value: " + entry.key());
         }
     }
 
+    AttachWebView();
+    SetUserAgent(initParams->UserAgent);
+    SetZoom(initParams->Zoom);
     _dialog = new PhotinoDialog();
 
     Show(false);
     SetFullScreen(initParams->FullScreen);
 }
 
+void Photino::WindowWillClose()
+{
+    _windowClosed = true;
+    dispatch.Close();
+    if (_running) {
+        [NSApp stop:nil];
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+            location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+            subtype:0 data1:0 data2:0] atStart:YES];
+    }
+}
+
 Photino::~Photino()
 {
-	delete _dialog;
-
-    [_webviewConfiguration release];
-    [_webview release];
-    [_window performClose: _window];
-
+    dispatch.Close();
+    @autoreleasepool {
+        _window.delegate = nil;
+        _webview.navigationDelegate = nil;
+        _webview.UIDelegate = nil;
+        WKUserContentController* controller = _uiDelegate ? _webviewConfiguration.userContentController : nil;
+        [controller removeScriptMessageHandlerForName:@"photinointerop"];
+        if (@available(macOS 11.0, *))
+            [controller removeScriptMessageHandlerForName:@"photinoObjectCall" contentWorld:WKContentWorld.pageWorld];
+        [controller removeAllUserScripts];
+        [_webview stopLoading];
+        [_webview removeFromSuperview];
+        if (!_windowClosed) [_window close];
+        [_uiDelegate release];
+        [_navigationDelegate release];
+        [_windowDelegate release];
+        [_webview release];
+        [_webviewConfiguration release];
+        [_window release];
+    }
+    delete _dialog;
 }
 
 void Photino::Center()
@@ -876,7 +914,18 @@ void Photino::ShowNotification(AutoString title, AutoString body)
 
 void Photino::WaitForExit()
 {
-    [NSApp run];
+    @autoreleasepool {
+        if (!_windowClosed) {
+            _running = true;
+            [NSApp run];
+            _running = false;
+        }
+        if (installedMenuHandler) {
+            auto callback = installedMenuHandler;
+            Photino_SetMenu_mac("[]", nullptr);
+            callback(nullptr);
+        }
+    }
 }
 
 //Callbacks
@@ -909,14 +958,6 @@ void Photino::GetAllMonitors(GetAllMonitorsCallback callback)
     }
 }
 
-void Photino::Invoke(ACTION callback)
-{
-    if ([NSThread isMainThread]) { callback(); return; }
-    dispatch_sync(dispatch_get_main_queue(), ^(void){
-        callback();
-    });
-}
-
 //private methods
 void Photino::AddCustomScheme(AutoString scheme, WebResourceRequestedCallback requestHandler)
 {
@@ -945,13 +986,13 @@ void Photino::AttachWebView()
 			"	}"
 			"};";
 
-    WKUserScript *initScript = [
+    WKUserScript *initScript = [[
         [WKUserScript alloc]
         initWithSource: initScriptSource
         injectionTime: WKUserScriptInjectionTimeAtDocumentStart
-        forMainFrameOnly: true];
+        forMainFrameOnly: true] autorelease];
 
-    WKUserContentController *userContentController = [WKUserContentController new];
+    WKUserContentController *userContentController = [[[WKUserContentController alloc] init] autorelease];
     [userContentController addUserScript:initScript];
     _webviewConfiguration.userContentController = userContentController;
 
@@ -959,18 +1000,21 @@ void Photino::AttachWebView()
         [PhotinoWebView alloc]
         initWithFrame: _window.contentView.frame
         configuration: _webviewConfiguration];
+    if (!_webview) throw std::runtime_error("Failed to create WKWebView.");
     SetContextMenuEnabled(_contextMenuEnabled);
 
     [_webview setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
     [_window.contentView addSubview: _webview];
     [_window.contentView setAutoresizesSubviews: true];
 
-    UiDelegate *uiDelegate = [[[UiDelegate alloc] init] autorelease];
+    UiDelegate *uiDelegate = [UiDelegate new];
+    _uiDelegate = uiDelegate;
     uiDelegate->photino = this;
     uiDelegate->window = _window;
     uiDelegate->webMessageReceivedCallback = _webMessageReceivedCallback;
 
-    NavigationDelegate *navDelegate = [[[NavigationDelegate alloc] init] autorelease];
+    NavigationDelegate *navDelegate = [NavigationDelegate new];
+    _navigationDelegate = navDelegate;
     navDelegate->photino = this;
     navDelegate->window = _window;
 
@@ -989,12 +1033,7 @@ void Photino::AttachWebView()
         NavigateToUrl(_startUrl.data());
     else if (!_startString.empty())
         NavigateToString(_startString.data());
-    else
-    {    
-        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-        [alert setMessageText:@"Neither StartUrl nor StartString was specified"];
-        [alert runModal];
-    }
+
 }
 
 void Photino::Show(bool isAlreadyShown)

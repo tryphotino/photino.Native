@@ -2,6 +2,7 @@
 #include "Photino.Dialog.h"
 #include "Photino.Windows.DarkMode.h"
 #include "Photino.Windows.ToastHandler.h"
+#include "Photino.Windows.Installer.h"
 
 #include "Photino.Menu.h"
 #include <comdef.h>
@@ -181,7 +182,7 @@ static int InitialPixels(int requested, int actual, int minimum, int maximum, UI
 	return (std::max)(WindowPixels(minimum, dpi), (std::min)(pixels, WindowPixels(maximum, dpi)));
 }
 
-Photino::Photino(PhotinoInitParams* initParams)
+Photino::Photino(PhotinoInitParams* initParams) : Photino()
 {
 	_windowTitle = ToUTF16String(initParams->Title);
 	_startUrl = ToUTF16String(initParams->StartUrl);
@@ -368,6 +369,7 @@ void Photino::WindowDestroyed()
 
 void Photino::FailStartup(HRESULT error)
 {
+	if (FAILED(_startupResult)) return;
 	_startupResult = error;
 	if (_hWnd) DestroyWindow(_hWnd);
 }
@@ -870,11 +872,11 @@ void Photino::SetContextMenuEnabled(bool enabled)
 		_webviewWindow->Reload();
 }
 
-static void ApplyZoomControls(const wil::com_ptr<ICoreWebView2Settings>& settings, bool enabled)
+static HRESULT ApplyZoomControls(const wil::com_ptr<ICoreWebView2Settings>& settings, bool enabled)
 {
-	settings->put_IsZoomControlEnabled(enabled);
+	RETURN_IF_FAILED(settings->put_IsZoomControlEnabled(enabled));
 	auto gestures = settings.try_query<ICoreWebView2Settings5>();
-	if (gestures) gestures->put_IsPinchZoomEnabled(enabled);
+	return gestures ? gestures->put_IsPinchZoomEnabled(enabled) : S_OK;
 }
 
 void Photino::SetZoomEnabled(bool enabled)
@@ -924,16 +926,21 @@ void Photino::SetFullScreen(bool fullScreen)
 
 void Photino::SetIconFile(AutoString filename)
 {
-	_iconFileName = ToUTF16String(filename);
-	HICON iconSmall = (HICON)LoadImage(NULL, _iconFileName.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
-	HICON iconBig = (HICON)LoadImage(NULL, _iconFileName.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
+	auto path = ToUTF16String(filename);
+	// WM_SETICON does not transfer ownership. Never free the window class icons.
+	auto load = [&](int size) {
+		return wil::unique_hicon(static_cast<HICON>(LoadImageW(nullptr, path.c_str(),
+			IMAGE_ICON, size, size, LR_LOADFROMFILE | LR_LOADTRANSPARENT)));
+	};
+	auto smallIcon = load(16);
+	auto large = load(32);
+	if (!smallIcon || !large || !_hWnd) return;
 
-	if (iconSmall && iconBig)
-	{
-		SendMessage(_hWnd, WM_SETICON, ICON_SMALL, (LPARAM)iconSmall);
-		SendMessage(_hWnd, WM_SETICON, ICON_BIG, (LPARAM)iconBig);
-	}
-
+	SendMessageW(_hWnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon.get()));
+	SendMessageW(_hWnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(large.get()));
+	_smallIcon = std::move(smallIcon);
+	_largeIcon = std::move(large);
+	_iconFileName = std::move(path);
 }
 
 void Photino::SetMinimized(bool minimized)
@@ -1186,8 +1193,11 @@ void Photino::AttachWebView()
 		startupString += _browserControlInitParameters;	//e.g.--hide-scrollbars
 
 	auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
-	if (startupString.length() > 0)
-		options->put_AdditionalBrowserArguments(startupString.c_str());
+	if (!options) { FailStartup(E_OUTOFMEMORY); return; }
+	if (!startupString.empty()) {
+		auto result = options->put_AdditionalBrowserArguments(startupString.c_str());
+		if (FAILED(result)) { FailStartup(result); return; }
+	}
 
 	HRESULT schemeResult = RegisterCustomSchemes(options.Get(), _customSchemeNames);
 	if (FAILED(schemeResult))
@@ -1201,6 +1211,7 @@ void Photino::AttachWebView()
 			[this, alive = _alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
 				if (!*alive) return S_OK;
 				if (FAILED(result)) { FailStartup(result); return result; }
+				if (!env) { FailStartup(E_POINTER); return E_POINTER; }
 				HRESULT envResult = env->QueryInterface(&_webviewEnvironment);
 				if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
 
@@ -1210,134 +1221,20 @@ void Photino::AttachWebView()
 						if (!*alive) return S_OK;
 						if (FAILED(result)) { FailStartup(result); return result; }
 
+						if (!controller) { FailStartup(E_POINTER); return E_POINTER; }
 						HRESULT envResult = controller->QueryInterface(&_webviewController);
 						if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
 						envResult = _webviewController->get_CoreWebView2(&_webviewWindow);
 						if (FAILED(envResult)) { FailStartup(envResult); return envResult; }
 
-						wil::com_ptr<ICoreWebView2Settings> Settings;
-						RETURN_IF_FAILED(_webviewWindow->get_Settings(&Settings));
-						Settings->put_AreHostObjectsAllowed(FALSE);
-						Settings->put_IsScriptEnabled(TRUE);
-						Settings->put_AreDefaultScriptDialogsEnabled(TRUE);
-						Settings->put_IsWebMessageEnabled(TRUE);
-						ApplyZoomControls(Settings, _zoomEnabled);
-						RETURN_IF_FAILED(Settings->put_AreDefaultContextMenusEnabled(_contextMenuEnabled));
-						RETURN_IF_FAILED(Settings->put_AreDevToolsEnabled(_devToolsEnabled));
-
-						EventRegistrationToken navigationToken, contentToken;
-						_webviewWindow->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
-							[this, alive](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
-								if (*alive) _documentId = 0;
-								return S_OK;
-							}).Get(), &navigationToken);
-						_webviewWindow->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
-							[this, alive](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) -> HRESULT {
-								return *alive ? args->get_NavigationId(&_documentId) : S_OK;
-							}).Get(), &contentToken);
-
-						EventRegistrationToken webMessageToken;
-						_webviewWindow->AddScriptToExecuteOnDocumentCreated(L"window.external = { sendMessage: function(message) { window.chrome.webview.postMessage(message); }, receiveMessage: function(callback) { window.chrome.webview.addEventListener(\'message\', function(e) { if (typeof e.data === 'string') callback(e.data); }); } };", nullptr);
-						_webviewWindow->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-							[this, alive](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-								if (!*alive) return S_OK;
-								wil::unique_cotaskmem_string message;
-								const bool isText = SUCCEEDED(args->TryGetWebMessageAsString(&message));
-								wil::unique_cotaskmem_string source;
-								std::string utf8;
-								wil::unique_cotaskmem_string current;
-								if (SUCCEEDED(args->get_Source(&source)) && source &&
-									SUCCEEDED(webview->get_Source(&current)) && current && wcscmp(current.get(), source.get()) == 0) {
-									int length = WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, nullptr, 0, nullptr, nullptr);
-									if (length > 0) {
-										utf8.resize(length);
-										WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
-									}
-								}
-								if (!isText) return HandleWebObjectCall(webview, args, utf8.c_str());
-								DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
-								return S_OK;
-							}).Get(), &webMessageToken);
-
-						EventRegistrationToken webResourceRequestedToken;
-						_webviewWindow->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-						_webviewWindow->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-							[this, alive](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT
-							{
-								if (!*alive) return S_OK;
-								wil::com_ptr<ICoreWebView2WebResourceRequest> req;
-								RETURN_IF_FAILED(args->get_Request(&req));
-
-								wil::unique_cotaskmem_string uri;
-								RETURN_IF_FAILED(req->get_Uri(&uri));
-								std::wstring uriString = uri.get();
-								size_t colonPos = uriString.find(L':', 0);
-								if (colonPos != std::wstring::npos && colonPos > 0)
-								{
-									std::wstring scheme = uriString.substr(0, colonPos);
-									auto it = std::find(_customSchemeNames.begin(), _customSchemeNames.end(), scheme);
-
-									if (it != _customSchemeNames.end() && _customSchemeCallback != NULL)
-									{
-										int numBytes;
-										wil::unique_cotaskmem_string contentType;
-										wil::unique_cotaskmem dotNetResponse(_customSchemeCallback((AutoString)uriString.c_str(), &numBytes, &contentType));
-
-										if (dotNetResponse != nullptr && contentType != nullptr)
-										{
-											std::wstring contentTypeWS = contentType.get();
-
-											wil::com_ptr<IStream> dataStream;
-											dataStream.attach(SHCreateMemStream((BYTE*)dotNetResponse.get(), numBytes));
-											RETURN_HR_IF_NULL(E_OUTOFMEMORY, dataStream.get());
-											wil::com_ptr<ICoreWebView2WebResourceResponse> response;
-											_webviewEnvironment->CreateWebResourceResponse(
-												dataStream.get(), 200, L"OK", (L"Content-Type: " + contentTypeWS).c_str(),
-												&response);
-											args->put_Response(response.get());
-										}
-									}
-								}
-
-								return S_OK;
-							}
-						).Get(), &webResourceRequestedToken);
-
-						EventRegistrationToken permissionRequestedToken;
-						_webviewWindow->add_PermissionRequested(
-							Callback<ICoreWebView2PermissionRequestedEventHandler>(
-								[this, alive](ICoreWebView2* sender, ICoreWebView2PermissionRequestedEventArgs* args)	-> HRESULT {
-									if (*alive && _grantBrowserPermissions)
-										args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-									return S_OK;
-								})
-							.Get(),
-									&permissionRequestedToken);
-
-						if (!_startUrl.empty())
-							_webviewWindow->Navigate(_startUrl.c_str());
-						else if (!_startString.empty())
-							_webviewWindow->NavigateToString(_startString.c_str());
-						else
-						{
-							FailStartup(E_INVALIDARG);
-							return E_INVALIDARG;
-						}
-
-
-						if (_transparentEnabled == true)
-							SetTransparentEnabled(true);
-
-						if (_zoom != 100)
-							SetZoom(_zoom);
-
-						RefitContent();
-
-						FocusWebView2();
-
-						return S_OK;
+						HRESULT configured;
+						try { configured = ConfigureWebView(); }
+						catch (const std::bad_alloc&) { configured = E_OUTOFMEMORY; }
+						catch (...) { configured = E_FAIL; }
+						if (FAILED(configured) && *alive) FailStartup(configured);
+						return configured;
 					}).Get());
-				if (FAILED(createResult)) FailStartup(createResult);
+				if (FAILED(createResult) && *alive) FailStartup(createResult);
 				return createResult;
 			}).Get());
 
@@ -1345,7 +1242,128 @@ void Photino::AttachWebView()
 }
 
 
-bool Photino::EnsureWebViewIsInstalled()
+HRESULT Photino::ConfigureWebView()
+{
+	auto alive = _alive;
+	RETURN_HR_IF_NULL(E_POINTER, _webviewWindow.get());
+	wil::com_ptr<ICoreWebView2Settings> Settings;
+	RETURN_IF_FAILED(_webviewWindow->get_Settings(&Settings));
+	RETURN_HR_IF_NULL(E_POINTER, Settings.get());
+	RETURN_IF_FAILED(Settings->put_AreHostObjectsAllowed(FALSE));
+	RETURN_IF_FAILED(Settings->put_IsScriptEnabled(TRUE));
+	RETURN_IF_FAILED(Settings->put_AreDefaultScriptDialogsEnabled(TRUE));
+	RETURN_IF_FAILED(Settings->put_IsWebMessageEnabled(TRUE));
+	RETURN_IF_FAILED(ApplyZoomControls(Settings, _zoomEnabled));
+	RETURN_IF_FAILED(Settings->put_AreDefaultContextMenusEnabled(_contextMenuEnabled));
+	RETURN_IF_FAILED(Settings->put_AreDevToolsEnabled(_devToolsEnabled));
+
+	EventRegistrationToken navigationToken, contentToken;
+	RETURN_IF_FAILED(_webviewWindow->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+		[this, alive](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
+			if (*alive) _documentId = 0;
+			return S_OK;
+		}).Get(), &navigationToken));
+	RETURN_IF_FAILED(_webviewWindow->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+		[this, alive](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) -> HRESULT {
+			return *alive ? args->get_NavigationId(&_documentId) : S_OK;
+		}).Get(), &contentToken));
+
+	EventRegistrationToken webMessageToken;
+	RETURN_IF_FAILED(_webviewWindow->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+		[this, alive](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+			if (!*alive) return S_OK;
+			wil::unique_cotaskmem_string message;
+			const bool isText = SUCCEEDED(args->TryGetWebMessageAsString(&message));
+			wil::unique_cotaskmem_string source;
+			std::string utf8;
+			wil::unique_cotaskmem_string current;
+			if (SUCCEEDED(args->get_Source(&source)) && source &&
+				SUCCEEDED(webview->get_Source(&current)) && current && wcscmp(current.get(), source.get()) == 0) {
+				int length = WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, nullptr, 0, nullptr, nullptr);
+				if (length > 0) {
+					utf8.resize(length);
+					WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
+				}
+			}
+			if (!isText) return HandleWebObjectCall(webview, args, utf8.c_str());
+			DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
+			return S_OK;
+		}).Get(), &webMessageToken));
+
+	EventRegistrationToken webResourceRequestedToken;
+	RETURN_IF_FAILED(_webviewWindow->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
+	RETURN_IF_FAILED(_webviewWindow->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+		[this, alive](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT
+		{
+			if (!*alive) return S_OK;
+			wil::com_ptr<ICoreWebView2WebResourceRequest> req;
+			RETURN_IF_FAILED(args->get_Request(&req));
+
+			wil::unique_cotaskmem_string uri;
+			RETURN_IF_FAILED(req->get_Uri(&uri));
+			std::wstring uriString = uri.get();
+			size_t colonPos = uriString.find(L':', 0);
+			if (colonPos != std::wstring::npos && colonPos > 0)
+			{
+				std::wstring scheme = uriString.substr(0, colonPos);
+				auto it = std::find(_customSchemeNames.begin(), _customSchemeNames.end(), scheme);
+
+				if (it != _customSchemeNames.end() && _customSchemeCallback != NULL)
+				{
+					int numBytes;
+					wil::unique_cotaskmem_string contentType;
+					wil::unique_cotaskmem dotNetResponse(_customSchemeCallback((AutoString)uriString.c_str(), &numBytes, &contentType));
+
+					if (*alive && dotNetResponse != nullptr && contentType != nullptr)
+					{
+						std::wstring contentTypeWS = contentType.get();
+
+						wil::com_ptr<IStream> dataStream;
+						dataStream.attach(SHCreateMemStream((BYTE*)dotNetResponse.get(), numBytes));
+						RETURN_HR_IF_NULL(E_OUTOFMEMORY, dataStream.get());
+						wil::com_ptr<ICoreWebView2WebResourceResponse> response;
+						RETURN_IF_FAILED(_webviewEnvironment->CreateWebResourceResponse(
+							dataStream.get(), 200, L"OK", (L"Content-Type: " + contentTypeWS).c_str(),
+							&response));
+						return args->put_Response(response.get());
+					}
+				}
+			}
+
+			return S_OK;
+		}
+	).Get(), &webResourceRequestedToken));
+
+	EventRegistrationToken permissionRequestedToken;
+	RETURN_IF_FAILED(_webviewWindow->add_PermissionRequested(
+		Callback<ICoreWebView2PermissionRequestedEventHandler>(
+			[this, alive](ICoreWebView2* sender, ICoreWebView2PermissionRequestedEventArgs* args)	-> HRESULT {
+				if (*alive && _grantBrowserPermissions)
+					args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+				return S_OK;
+			})
+		.Get(),
+				&permissionRequestedToken));
+
+	if (_transparentEnabled) SetTransparentEnabled(true);
+	if (_zoom != 100) SetZoom(_zoom);
+	RefitContent();
+	FocusWebView2();
+
+	// Defer navigation until WebView2 confirms the bridge is installed.
+	return _webviewWindow->AddScriptToExecuteOnDocumentCreated(L"window.external = { sendMessage: function(message) { window.chrome.webview.postMessage(message); }, receiveMessage: function(callback) { window.chrome.webview.addEventListener(\'message\', function(e) { if (typeof e.data === 'string') callback(e.data); }); } };",
+		Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+			[this, alive](HRESULT result, LPCWSTR) -> HRESULT {
+				if (!*alive) return S_OK;
+				if (SUCCEEDED(result))
+					result = !_startUrl.empty() ? _webviewWindow->Navigate(_startUrl.c_str())
+						: _webviewWindow->NavigateToString(_startString.c_str());
+				if (FAILED(result) && *alive) FailStartup(result);
+				return result;
+			}).Get());
+}
+
+HRESULT Photino::EnsureWebViewIsInstalled()
 {
 	wil::unique_cotaskmem_string versionInfo;
 	HRESULT ensureInstalledResult = GetAvailableCoreWebView2BrowserVersionString(nullptr, &versionInfo);
@@ -1353,10 +1371,10 @@ bool Photino::EnsureWebViewIsInstalled()
 	if (ensureInstalledResult != S_OK)
 		return InstallWebView2();
 
-	return true;
+	return S_OK;
 }
 
-bool Photino::InstallWebView2()
+HRESULT Photino::InstallWebView2()
 {
 	const wchar_t* srcURL = L"https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 	const wchar_t* destFile = L"MicrosoftEdgeWebview2Setup.exe";
@@ -1384,20 +1402,14 @@ bool Photino::InstallWebView2()
 			&si,        // Pointer to STARTUPINFO structure
 			&pi);		// Pointer to PROCESS_INFORMATION structure
 
-		if(success)
-		{
-			// wait for the installation to complete
-			DWORD exitCode = 1;
-			success = WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0
-				&& GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0;
-			CloseHandle(pi.hProcess);
-			CloseHandle(pi.hThread);
-		}
+		if (!success) return HRESULT_FROM_WIN32(GetLastError());
 
-		return success;
+		wil::unique_handle process(pi.hProcess);
+		wil::unique_handle thread(pi.hThread);
+		return PhotinoInstaller::Wait(process.get());
 	}
 
-	return false;
+	return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
 }
 
 void Photino::RefitContent()
@@ -1478,10 +1490,9 @@ void Photino::Show(bool isAlreadyShown)
 	// until the window is shown.
 	if (!_webviewController)
 	{
-		if (!_webview2RuntimePath.empty() || Photino::EnsureWebViewIsInstalled())
-			Photino::AttachWebView();
-		else
-			FailStartup(HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE));
+		auto result = _webview2RuntimePath.empty() ? EnsureWebViewIsInstalled() : S_OK;
+		if (FAILED(result)) FailStartup(result);
+		else AttachWebView();
 	}
 }
 
