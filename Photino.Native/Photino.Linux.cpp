@@ -279,6 +279,13 @@ void Photino::ClearBrowserAutoFill()
 	// TODO
 }
 
+void Photino::Focus()
+{
+	if (!_window) return;
+	gtk_window_present(GTK_WINDOW(_window));
+	if (_window && _webview) gtk_widget_grab_focus(_webview);
+}
+
 void Photino::Close()
 {
 	gtk_window_close(GTK_WINDOW(_window));

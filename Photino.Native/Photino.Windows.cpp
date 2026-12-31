@@ -526,6 +526,23 @@ void Photino::Center()
 	SetPosition(left, top);
 }
 
+void Photino::Focus()
+{
+	const HWND window = _hWnd;
+	if (!window || !IsWindow(window)) return;
+
+	if (IsIconic(window))
+		ShowWindow(window, SW_RESTORE);
+	else if (!IsWindowVisible(window))
+		ShowWindow(window, SW_SHOW);
+
+	// Windows may deny foreground activation. WM_ACTIVATE focuses the webview on success.
+	if (GetForegroundWindow() == window)
+		FocusWebView2();
+	else
+		SetForegroundWindow(window);
+}
+
 void Photino::Close()
 {
 	PostMessage(_hWnd, WM_CLOSE, NULL, NULL);
