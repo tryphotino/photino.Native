@@ -39,6 +39,7 @@ build-photino-mac-universal:
 	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).dylib\
 		  $(CFLAGS)\
+		  -mmacosx-version-min=14.0\
 		  -arch x86_64\
 		  -arch arm64\
 		  -framework Cocoa\

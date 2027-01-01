@@ -6,6 +6,8 @@
 
 *Alpha preview*
 
+- The universal macOS library targets macOS 14 again on both Intel and Apple silicon.
+
 - On Linux, toggling transparency keeps the title bar in place so the menu and content no longer shift. Chromeless windows remain chromeless.
 
 - On Linux, switching a transparent window back to opaque restores GTK background painting behind the menu and title bar.
