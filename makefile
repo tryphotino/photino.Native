@@ -1,6 +1,8 @@
 CC=c++
 CFLAGS=-std=c++2a -Wall -O2 -shared -fPIC
 # CFLAGS=-std=c++2a -Wall -O0 -g -shared -fPIC
+# Preserve symbols for debug builds and allow packagers to override stripping.
+LINUX_LDFLAGS ?= $(if $(filter -g%,$(CFLAGS)),,-s)
 
 SRC=./Photino.Native
 SRC_SHARED=$(SRC)/Shared
@@ -21,6 +23,14 @@ windows: clean-x64 build-photino-windows
 
 mac-universal: build-photino-mac-universal
 
+# Keep the universal build for direct consumers. NuGet selects a single runtime.
+.PHONY: mac-nuget
+mac-nuget: mac-universal
+	mkdir -p $(DEST_PATH)/nuget/x64 $(DEST_PATH)/nuget/arm64
+	lipo $(DEST_PATH_X64)/$(DEST_FILE).dylib -thin x86_64 -output $(DEST_PATH)/nuget/x64/$(DEST_FILE).dylib
+	lipo $(DEST_PATH_X64)/$(DEST_FILE).dylib -thin arm64 -output $(DEST_PATH)/nuget/arm64/$(DEST_FILE).dylib
+	bash Photino.Test/MacPackage.sh $(DEST_PATH)
+
 .PHONY: test-mac-fullscreen
 test-mac-fullscreen: mac-universal
 	@set -e; scratch=$$(mktemp -d); trap 'rm -f "$$scratch/test"; rmdir "$$scratch"' EXIT; \
@@ -39,6 +49,7 @@ build-photino-mac-universal:
 	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).dylib\
 		  $(CFLAGS)\
+		  -mmacosx-version-min=14.0\
 		  -arch x86_64\
 		  -arch arm64\
 		  -framework Cocoa\
@@ -84,7 +95,7 @@ test-linux-context:
 build-photino-linux-x64:
 	mkdir -p $(DEST_PATH_X64)
 	$(CC) -o $(DEST_PATH_X64)/$(DEST_FILE).so\
-		  $(CFLAGS)\
+		  $(CFLAGS) $(LINUX_LDFLAGS)\
 		  $(SRC)/Photino.Linux.Dialog.cpp\
 		  $(SRC)/Photino.Linux.cpp\
 		  $(SRC)/Exports.cpp\
@@ -93,7 +104,7 @@ build-photino-linux-x64:
 build-photino-linux-arm64:
 	mkdir -p $(DEST_PATH_ARM64)
 	$(CC) -o $(DEST_PATH_ARM64)/$(DEST_FILE).so\
-		  $(CFLAGS)\
+		  $(CFLAGS) $(LINUX_LDFLAGS)\
 		  $(SRC)/Photino.Linux.Dialog.cpp\
 		  $(SRC)/Photino.Linux.cpp\
 		  $(SRC)/Exports.cpp\

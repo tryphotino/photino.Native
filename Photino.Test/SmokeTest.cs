@@ -810,6 +810,7 @@ internal static class SmokeTest
             .RegisterWebObject(trusted, "counter", api =>
             {
                 api.Method("read", () => changes);
+                api.Method<string, string>("echo", value => value);
                 api.Method<int, int>("add", amount => changes += amount);
             });
         const string page = """
@@ -819,6 +820,8 @@ internal static class SmokeTest
                 if (location.hostname === "localhost") {
                     const values = await Promise.all([app.counter.add(2), app.counter.add(3)]);
                     if (Math.max(...values) !== 5 || await app.counter.read() !== 5) throw Error("wrong result");
+                    const text = "Caf\u00e9 \u6771\u4eac \ud83d\ude80 \"quoted\" \\ path";
+                    if (await app.counter.echo(text) !== text) throw Error("Unicode web object round trip failed");
                     let rejected = false;
                     try { await app.counter.reset(); } catch { rejected = true; }
                     if (!rejected) throw Error("unregistered member accepted");

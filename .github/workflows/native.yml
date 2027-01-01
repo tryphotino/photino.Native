@@ -15,7 +15,7 @@ jobs:
           - { os: windows-2022, target: win-arm64, arch: ARM64 }
           - { os: ubuntu-24.04, target: linux-x64, arch: x64 }
           - { os: ubuntu-24.04-arm, target: linux-arm64, arch: arm64 }
-          - { os: macos-26, target: mac-universal, arch: x64 }
+          - { os: macos-26, target: mac-nuget, arch: x64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +31,26 @@ jobs:
         run: |
           c++ -std=c++20 -fsanitize=address -g Photino.Test/DialogResultsTest.cpp -o "$RUNNER_TEMP/dialog-results"
           "$RUNNER_TEMP/dialog-results"
+          c++ -std=c++20 Photino.Test/Menu.Model.cpp -o "$RUNNER_TEMP/menu-model"
+          "$RUNNER_TEMP/menu-model"
       - if: runner.os != 'Windows'
         run: make ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        name: Check dynamic exports after stripping
+        run: |
+          library=lib/${{ matrix.arch }}/Photino.Native.so
+          nm -D --defined-only "$library" | awk '{print $3}' > "$RUNNER_TEMP/exports"
+          for symbol in Photino_ctor Photino_dtor Photino_SetMenu Photino_SetWebObjectHandler_v1; do
+            grep -Fx "$symbol" "$RUNNER_TEMP/exports"
+          done
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-nuget
+          path: lib/nuget/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: ${{ runner.os == 'macOS' && 'mac-universal' || matrix.target }}
           path: lib/${{ matrix.arch }}/*
           if-no-files-found: error

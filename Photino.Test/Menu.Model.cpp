@@ -23,8 +23,13 @@ int main()
 
 	std::vector<Item> empty;
 	assert(Parse("[]", empty) && empty.empty());
+	std::vector<Item> unicode;
+	assert(Parse(R"([{"id":"\u6771","title":"\ud83d\ude80","items":[]}])", unicode));
+	assert(unicode.front().id == "\xE6\x9D\xB1" && unicode.front().title == "\xF0\x9F\x9A\x80");
 	for (const char* invalid : {
 		"{", "{}", R"([{"separator":true}])", R"([{"id":"file","title":"File"}])",
+		R"([{"id":"file","title":"\ud800","items":[]}])",
+		R"([{"id":"file","title":"A\u0000B","items":[]}])",
 		R"([{"id":"file","title":"File","items":[{"id":"file","title":"Duplicate"}]}])",
 		R"([{"id":"file","title":"File","items":[],"enabled":"false"}])" })
 	{

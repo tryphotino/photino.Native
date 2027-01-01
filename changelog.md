@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduced native package size by shipping a single macOS architecture per NuGet runtime, sharing JSON parsing code, optimizing Windows release binaries for size, and stripping Linux release symbols. The universal macOS build remains available and targets macOS 14.
+
 - On Linux, toggling transparency keeps the title bar in place so the menu and content no longer shift. Chromeless windows remain chromeless.
 
 - On Linux, switching a transparent window back to opaque restores GTK background painting behind the menu and title bar.
