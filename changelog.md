@@ -4,6 +4,7 @@
 
 *Unreleased*
 
+- Photino.Test disables unavailable transparency, menu, notification and autofill buttons with explanatory tooltips. Take Picture becomes available when the camera is ready.
 - Added a versioned desktop capability query for startup and live windows. Photino.Test now shows supported features and checks availability before toggling transparency or clearing browser autofill.
 - Added this changelog to Solution Items in Visual Studio.
 - Added opt-in persistent WebKit profiles using separate Linux data and cache directories and macOS 14+ named website data stores. The original constructor and default stores remain available.

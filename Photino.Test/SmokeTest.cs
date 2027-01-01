@@ -460,6 +460,7 @@ internal static class SmokeTest
         if (!sizingVerified) throw new InvalidOperationException("Windows DPI sizing or zoom controls failed.");
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
+        VerifySampleControls();
         VerifyWebObjects(scheme);
         VerifyBrowserProfiles(scheme);
         VerifyStartupFailure();
@@ -498,6 +499,59 @@ internal static class SmokeTest
         {
             // The next test must be able to open a fresh root window in this process.
         }
+    }
+
+    private static void VerifySampleControls()
+    {
+        var window = new PhotinoWindow().SetTemporaryFilesPath(Path.Combine(AppContext.BaseDirectory, "Controls.WebView2"))
+            .SetNotificationsEnabled(false).SetMediaStreamEnabled(false).SetZoomEnabled(false);
+        var html = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", "main.html"));
+        const string probe = """
+            <script>
+            window.external.receiveMessage(message => {
+                if (!message.startsWith('browser-settings|')) return;
+                const enabled = feature => !document.querySelector('[data-feature="' + feature + '"]').disabled;
+                const states = ['transparency', 'menus', 'notifications', 'autofill'].map(enabled);
+                states.push(!document.getElementById('startbutton').disabled);
+                states.push(!document.querySelector('[onclick="ZoomIn()"]').disabled);
+                states.push([...document.querySelectorAll('button[data-feature]:disabled')].every(button => button.title.length > 0));
+                window.external.sendMessage(states.join('|'));
+            });
+            </script>
+            """;
+        var page = html.Replace("</body>", probe + "</body>");
+        var reports = 0;
+        string failure = null;
+        window.WebMessageReceived += (_, message) =>
+        {
+            if (message == "browser-settings")
+            {
+                Program.SendBrowserSettings(window);
+                return;
+            }
+
+            var caps = window.Capabilities;
+            var expected = reports % 2 == 0
+                ? $"{caps.SupportsRuntimeTransparency}|{caps.SupportsMenus}|False|{caps.SupportsBrowserAutoFillClearing}|False|True|True"
+                : "False|False|False|False|False|True|True";
+            if (!string.Equals(message, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                failure = $"Expected {expected}, received {message}.";
+                window.Close();
+                return;
+            }
+
+            reports++;
+            if (reports == 2)
+                window.LoadRawString(page);
+            else if (reports == 4)
+                window.Close();
+            else
+                window.SendWebMessage("browser-settings|True|True|{}");
+        };
+
+        window.LoadRawString(page).WaitForClose();
+        if (reports != 4) throw new InvalidOperationException($"Sample control checks failed. {failure}");
     }
 
     private static void VerifyBrowserProfiles(string scheme)

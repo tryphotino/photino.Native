@@ -333,7 +333,19 @@ namespace Photino.NET
 
         private static void SendIconPreview(PhotinoWindow window) => window.SendWebMessage($"window-icon|{Path.GetFileNameWithoutExtension(window.IconFile)}");
 
-        private static void SendBrowserSettings(PhotinoWindow window) => window.SendWebMessage($"browser-settings|{window.ContextMenuEnabled}|{window.DevToolsEnabled}");
+        internal static void SendBrowserSettings(PhotinoWindow window)
+        {
+            var capabilities = window.Capabilities;
+            var controls = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                transparency = capabilities.SupportsRuntimeTransparency,
+                menus = capabilities.SupportsMenus,
+                notifications = capabilities.SupportsNotificationControl && window.NotificationsEnabled,
+                autofill = capabilities.SupportsBrowserAutoFillClearing,
+                camera = window.MediaStreamEnabled
+            });
+            window.SendWebMessage($"browser-settings|{window.ContextMenuEnabled}|{window.DevToolsEnabled}|{controls}");
+        }
 
         private static async void MessageReceivedFromWindow(object sender, string message)
         {
@@ -349,7 +361,7 @@ namespace Photino.NET
 
             if (message == "reset-menu")
             {
-                mainWindow.Invoke(InstallSampleMenu);
+                if (currentWindow.Capabilities.SupportsMenus) mainWindow.Invoke(InstallSampleMenu);
                 return;
             }
 
@@ -504,7 +516,8 @@ namespace Photino.NET
             }
             else if (string.Compare(message, "toastNotification", true) == 0)
             {
-                currentWindow.SendNotification("Toast Title", " Toast message! 🤖");
+                if (currentWindow.Capabilities.SupportsNotificationControl && currentWindow.NotificationsEnabled)
+                    currentWindow.SendNotification("Toast Title", " Toast message! 🤖");
             }
             else if (string.Compare(message, "showOpenFile", true) == 0)
             {
@@ -583,7 +596,7 @@ namespace Photino.NET
         private static void WindowCreated(object sender, EventArgs e)
         {
             Log(sender, "WindowCreated Callback Fired.");
-            if (sender == mainWindow) InstallSampleMenu();
+            if (sender == mainWindow && mainWindow.Capabilities.SupportsMenus) InstallSampleMenu();
         }
 
         private static void InstallSampleMenu()

@@ -5,6 +5,9 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Photino</title>
+    <style>
+        button:disabled { cursor: not-allowed; opacity: 0.65; }
+    </style>
 
     <!--
     <script src="app://dynamic.js"></script>
@@ -24,9 +27,16 @@
                 return;
             }
 
-            const [, contextMenu, devTools] = message.split('|');
+            const [, contextMenu, devTools, controls] = message.split('|');
             showSetting('contextMenu', 'Context Menu', contextMenu === 'True');
             showSetting('devTools', 'Dev Tools', devTools === 'True');
+
+            const available = JSON.parse(controls || '{}');
+            for (const button of document.querySelectorAll('button[data-feature]')) {
+                button.disabled = available[button.dataset.feature] !== true;
+                button.title = button.disabled ? button.dataset.unavailable : '';
+            }
+            window.dispatchEvent(new CustomEvent('camera-settings', { detail: available.camera === true }));
         });
 
         function showSetting(id, label, enabled) {
@@ -207,13 +217,23 @@
     photo = document.getElementById("photo");
     startbutton = document.getElementById("startbutton");
 
+    if (!navigator.mediaDevices?.getUserMedia) {
+      startbutton.title = "Camera access is unavailable in this browser.";
+      return;
+    }
+
     navigator.mediaDevices
       .getUserMedia({ video: true, audio: false })
       .then((stream) => {
         video.srcObject = stream;
-        video.play();
+        stream.getVideoTracks()[0].addEventListener("ended", () => {
+          startbutton.disabled = true;
+          startbutton.title = "The camera stream ended.";
+        });
+        return video.play();
       })
       .catch((err) => {
+        startbutton.title = "Camera access failed or permission was denied.";
         console.error(`An error occurred: ${err}`);
       });
 
@@ -235,6 +255,8 @@
           canvas.setAttribute("width", width);
           canvas.setAttribute("height", height);
           streaming = true;
+          startbutton.disabled = false;
+          startbutton.title = "";
         }
       },
       false,
@@ -284,9 +306,11 @@
     }
   }
 
-  // Set up our event listener to run the startup process
-  // once loading is complete.
-  window.addEventListener("load", startup, false);
+  // Only request the camera once per page, after the host confirms media is enabled.
+  window.addEventListener("camera-settings", event => {
+    if (event.detail) startup();
+    else document.getElementById("startbutton").title = "Media streaming is disabled for this window.";
+  }, { once: true });
 })();
 
     </script>
@@ -302,7 +326,7 @@
     <button onclick="Center()">Center</button>
     <button onclick="SetPosition()">Position</button>
     <button onclick="SetTopmost()">Topmost</button>
-    <button onclick="SetTransparent()">Transparent</button>
+    <button disabled data-feature="transparency" data-unavailable="Runtime transparency is unavailable on this display." onclick="SetTransparent()">Transparent</button>
     <button onclick="SetFullScreen()">Kiosk</button>
     <button onclick="Close()">Close</button>
     <br>
@@ -335,7 +359,7 @@
     </div>
     <b>Native menu</b><br>
     Try Sample &rarr; Menu Tests on the main window to toggle Say Hello, add a command or remove the menu.
-    <button onclick="window.external.sendMessage('reset-menu')">Restore Default Menu</button>
+    <button disabled data-feature="menus" data-unavailable="Native menus are unavailable." onclick="window.external.sendMessage('reset-menu')">Restore Default Menu</button>
     <br>
     <b>Dialogs</b><br>
     <button onclick="ShowOpenFile()">Open File Dialog</button>
@@ -349,12 +373,12 @@
     <a href="https://www.google.com">Google</a>
     <button onclick="ShowState()">Show State</button>
     <button onclick="SendWebMessage()">Send Web Message</button>
-    <button onclick="ToastNotification()">Toast Notification</button>
+    <button disabled data-feature="notifications" data-unavailable="Notifications are unavailable or disabled for this window." onclick="ToastNotification()">Toast Notification</button>
     <button onclick="ShowMessage()">MessageBox</button>
     <button onclick="OpenChildWindow()">Child Window</button>
     <br>
-    <button id="startbutton">Take Picture</button>
-    <button onclick="ClearBrowserAutoFill()">ClearBrowserAutoFill</button>
+    <button id="startbutton" disabled title="Waiting for the camera.">Take Picture</button>
+    <button disabled data-feature="autofill" data-unavailable="Selective autofill clearing is unavailable in this browser." onclick="ClearBrowserAutoFill()">ClearBrowserAutoFill</button>
 
     <select>
         <option value="volvo">Volvo</option>
