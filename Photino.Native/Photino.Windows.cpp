@@ -1,6 +1,7 @@
 #include "Photino.h"
 #include "Photino.Dialog.h"
 #include "Photino.Windows.DarkMode.h"
+#include "Photino.Windows.Dpi.h"
 #include "Photino.Windows.ToastHandler.h"
 #include "Photino.Windows.Installer.h"
 
@@ -177,17 +178,12 @@ void Photino::Register(HINSTANCE hInstance)
 }
 
 // Window sizes use 96-DPI units. Desktop coordinates and monitor rectangles stay in pixels.
-static int WindowPixels(int size, UINT dpi)
-{
-	if (size == INT_MAX) return INT_MAX;
-	const int pixels = MulDiv(size, dpi, USER_DEFAULT_SCREEN_DPI);
-	return pixels == -1 && size >= 0 ? INT_MAX : pixels;
-}
+using PhotinoDpi::WindowPixels;
 
 static int InitialPixels(int requested, int actual, int minimum, int maximum, UINT dpi)
 {
 	const int pixels = requested == CW_USEDEFAULT ? actual : WindowPixels(requested, dpi);
-	return (std::max)(WindowPixels(minimum, dpi), (std::min)(pixels, WindowPixels(maximum, dpi)));
+	return PhotinoDpi::LimitPixels(pixels, minimum, maximum, dpi);
 }
 
 Photino::Photino(PhotinoInitParams* initParams) : Photino()
@@ -268,7 +264,8 @@ Photino::Photino(PhotinoInitParams* initParams) : Photino()
 		initParams->Top = CW_USEDEFAULT;
 	}
 
-	if (initParams->FullScreen == true)
+	_fullScreen = initParams->FullScreen;
+	if (_fullScreen)
 	{
 		initParams->Left = 0;
 		initParams->Top = 0;
@@ -413,8 +410,24 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			RefreshNonClientArea(hwnd);
 		break;
 	}
+	case WM_GETDPISCALEDSIZE:
+	{
+		auto owner = FindWindowOwner(hwnd);
+		auto pending = reinterpret_cast<SIZE*>(lParam);
+		const UINT source = GetDpiForWindow(hwnd);
+		const UINT target = static_cast<UINT>(wParam);
+		if (!owner || owner->_fullScreen || IsZoomed(hwnd) || IsIconic(hwnd) ||
+			!source || !target || !pending || pending->cx <= 0 || pending->cy <= 0)
+			return FALSE;
+
+		// Let Windows position the proposed rectangle relative to the drag cursor.
+		pending->cx = PhotinoDpi::TransitionPixels(pending->cx, source, target, owner->_minWidth, owner->_maxWidth);
+		pending->cy = PhotinoDpi::TransitionPixels(pending->cy, source, target, owner->_minHeight, owner->_maxHeight);
+		return TRUE;
+	}
 	case WM_DPICHANGED:
 	{
+		if (!lParam) return 0;
 		RECT* newWindowRect = (RECT*)lParam;
 
 		SetWindowPos(
@@ -927,6 +940,7 @@ void Photino::SetDevToolsEnabled(bool enabled)
 
 void Photino::SetFullScreen(bool fullScreen)
 {
+	_fullScreen = fullScreen;
 	LONG_PTR style = GetWindowLongPtr(_hWnd, GWL_STYLE);
 	if (fullScreen)
 	{
@@ -978,15 +992,25 @@ void Photino::SetMinimized(bool minimized)
 		ShowWindow(_hWnd, SW_NORMAL);
 }
 
+static void ApplySizeLimits(HWND hwnd, int minWidth, int minHeight, int maxWidth, int maxHeight)
+{
+	RECT bounds;
+	const UINT dpi = GetDpiForWindow(hwnd);
+	if (!dpi || !GetWindowRect(hwnd, &bounds)) return;
+	const int width = bounds.right - bounds.left;
+	const int height = bounds.bottom - bounds.top;
+	const int w = PhotinoDpi::LimitPixels(width, minWidth, maxWidth, dpi);
+	const int h = PhotinoDpi::LimitPixels(height, minHeight, maxHeight, dpi);
+	if (w != width || h != height)
+		SetWindowPos(hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
+}
+
 void Photino::SetMinSize(int width, int height)
 {
 	_minWidth = width;
 	_minHeight = height;
 
-	int currWidth, currHeight;
-	GetSize(&currWidth, &currHeight);
-	if (currWidth < width || currHeight < height)
-		SetSize((std::max)(currWidth, width), (std::max)(currHeight, height));
+	ApplySizeLimits(_hWnd, width, height, INT_MAX, INT_MAX);
 }
 
 void Photino::SetMaximized(bool maximized)
@@ -1002,10 +1026,7 @@ void Photino::SetMaxSize(int width, int height)
 	_maxWidth = width;
 	_maxHeight = height;
 
-	int currWidth, currHeight;
-	GetSize(&currWidth, &currHeight);
-	if (currWidth > width || currHeight > height)
-		SetSize((std::min)(currWidth, width), (std::min)(currHeight, height));
+	ApplySizeLimits(_hWnd, 0, 0, width, height);
 }
 
 void Photino::SetPosition(int x, int y)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, moving between displays with different scale factors now preserves logical window sizes more accurately. Updating size limits also corrects one-pixel violations without rounding the other dimension (#153).
+
 - On macOS, a queued fullscreen reversal no longer interrupts a newer system transition. Fullscreen windows also report `Maximized` as false when the Dock and menu bar are hidden (#182).
 
 - Linux now guards against recursive window event delivery and nested waits on the same window. Invalid WebKit setting strings containing embedded nulls are rejected at startup. Software rendering remains opt-in with `{"hardware-acceleration-policy":"never"}` (#141).

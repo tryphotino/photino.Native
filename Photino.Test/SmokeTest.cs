@@ -281,6 +281,20 @@ internal static class SmokeTest
         return before > 0 && after > 0 && after <= before + 4;
     }
 
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr QueryScaledSize(IntPtr window, uint message, IntPtr dpi, [In, Out] int[] dimensions);
+
+    private static bool VerifyDpiTransition(PhotinoWindow window)
+    {
+        const uint wmGetDpiScaledSize = 0x02E4;
+        var dpi = (int)window.ScreenDpi;
+        var target = dpi == 192 ? 144 : 192;
+        var pending = new[] { (601 * dpi + 48) / 96, (501 * dpi + 48) / 96 };
+        return QueryScaledSize(window.WindowHandle, wmGetDpiScaledSize, new IntPtr(target), pending) != IntPtr.Zero
+            && pending[0] == 640 * target / 96 && pending[1] == 460 * target / 96
+            && HasWindowSize(window, 680, 460);
+    }
+
     private static bool HasWindowSize(PhotinoWindow window, int width, int height)
     {
         var bounds = new int[4];
@@ -533,6 +547,7 @@ internal static class SmokeTest
                     sizingVerified &= HasWindowSize(window, 640, 420);
                     window.SetMaxSize(680, 460).SetSize(800, 600);
                     sizingVerified &= HasWindowSize(window, 680, 460);
+                    sizingVerified &= VerifyDpiTransition(window);
                 }
                 VerifyWindowIntegration(window);
                 if (!window.SendWebMessageAsync(message).IsCompletedSuccessfully) throw new InvalidOperationException("Owner-thread send did not complete.");

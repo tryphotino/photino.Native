@@ -340,6 +340,7 @@ public:
 	void NotifyWebView2WindowMove();
 	void GetNotificationsEnabled(bool* enabled);
 	static std::wstring ToUTF16String(AutoString source);
+	bool _fullScreen = false;
 	int _minWidth;
 	int _minHeight;
 	int _maxWidth;
