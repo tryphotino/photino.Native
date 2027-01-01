@@ -104,9 +104,9 @@ jobs:
                 script: |
                     mkdir -p ./Photino.Native/x64/$(buildConfiguration)
                     mkdir -p ./Photino.Native/arm64/$(buildConfiguration)
-                    make mac-universal
-                    cp ./lib/x64/Photino.Native.dylib ./Photino.Native/x64/$(buildConfiguration)/Photino.Native.dylib
-                    cp ./lib/x64/Photino.Native.dylib ./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.dylib
+                    make mac-nuget
+                    cp ./lib/nuget/x64/Photino.Native.dylib ./Photino.Native/x64/$(buildConfiguration)/Photino.Native.dylib
+                    cp ./lib/nuget/arm64/Photino.Native.dylib ./Photino.Native/arm64/$(buildConfiguration)/Photino.Native.dylib
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish macOS (x64) libraries to artifacts"

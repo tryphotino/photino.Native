@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 5.0.0-alpha.6
+
+*Alpha preview*
+
+- Reduced native package size by shipping a single macOS architecture per NuGet runtime, sharing JSON parsing code, optimizing Windows release binaries for size, and stripping Linux release symbols. The universal macOS build remains available and targets macOS 14.
+
 ## 5.0.0-alpha.5
 
 *Alpha preview*

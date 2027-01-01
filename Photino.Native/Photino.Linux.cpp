@@ -1032,7 +1032,8 @@ WebKitSettings* Photino::create_webkit_settings()
 
 void Photino::set_webkit_customsettings(WebKitSettings* settings)
 {
-	auto data = json::parse(_browserControlInitParameters, nullptr, false);
+	// Use the same input adapter as menu definitions.
+	auto data = json::parse(_browserControlInitParameters.c_str(), nullptr, false);
 	if (!data.is_object()) throw std::invalid_argument("WebKit settings must be a JSON object.");
 	for (const auto& entry : data.items()) {
 		auto name = entry.key();

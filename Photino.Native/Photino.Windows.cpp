@@ -1198,7 +1198,12 @@ HRESULT Photino::HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMes
 	wil::unique_cotaskmem_string raw;
 	RETURN_IF_FAILED(args->get_WebMessageAsJson(&raw));
 	if (!*alive || !raw) return S_OK;
-	auto call = nlohmann::json::parse(std::wstring(raw.get()), nullptr, false);
+	// Reuse the UTF-8 JSON parser used by menus instead of instantiating a UTF-16 parser.
+	const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, raw.get(), -1, nullptr, 0, nullptr, nullptr);
+	if (!bytes) return S_OK;
+	std::string utf8(bytes, '\0');
+	if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, raw.get(), -1, &utf8[0], bytes, nullptr, nullptr)) return S_OK;
+	auto call = nlohmann::json::parse(utf8.c_str(), nullptr, false);
 	if (!call.is_object() || !call.contains("photinoRequest") ||
 		!call["photinoRequest"].is_string() || !call.contains("body") ||
 		!call["body"].is_string()) return S_OK;
