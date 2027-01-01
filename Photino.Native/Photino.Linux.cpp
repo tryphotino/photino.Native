@@ -726,7 +726,8 @@ void Photino::SetTransparentEnabled(bool enabled)
 	if (rgba_visual)
 	{
 		gtk_widget_set_visual(GTK_WIDGET(_window), rgba_visual);
-		gtk_widget_set_app_paintable(GTK_WIDGET(_window), true);
+		// Restore GTK's theme background behind the menu and decorations when opaque.
+		gtk_widget_set_app_paintable(GTK_WIDGET(_window), enabled);
 
 		GdkRGBA color;
 		webkit_web_view_get_background_color(WEBKIT_WEB_VIEW(_webview), &color);
@@ -736,6 +737,7 @@ void Photino::SetTransparentEnabled(bool enabled)
 			color.alpha = 1;
 
 		webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(_webview), &color);
+		gtk_widget_queue_draw(_window);
 	}
 }
 

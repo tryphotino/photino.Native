@@ -126,6 +126,19 @@ int main(int argc, char** argv)
         WebKitWebView* view = nullptr;
         CollectView(window._window, &view);
         assert(view);
+        if (gdk_screen_get_rgba_visual(gtk_widget_get_screen(window._window)))
+        {
+            assert(!gtk_widget_get_app_paintable(window._window));
+            for (bool transparent : { true, false, true, false })
+            {
+                window.SetTransparentEnabled(transparent);
+                assert(gtk_widget_get_app_paintable(window._window) == transparent);
+                assert(gtk_window_get_decorated(GTK_WINDOW(window._window)) == !transparent);
+                GdkRGBA background;
+                webkit_web_view_get_background_color(view, &background);
+                assert(background.alpha == (transparent ? 0.0 : 1.0));
+            }
+        }
         auto actual = webkit_settings_get_hardware_acceleration_policy(webkit_web_view_get_settings(view));
         g_print("Policy %d, input %s\n", actual, *input ? input : "default");
         assert(actual == (*input ? WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER : policy));
