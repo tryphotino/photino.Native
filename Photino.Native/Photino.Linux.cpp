@@ -284,6 +284,29 @@ Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photin
 					 this);
 
 	// These must be called after the webview control is initialized.
+	g_signal_connect(_webview, "script-dialog", G_CALLBACK(+[](WebKitWebView*, WebKitScriptDialog* dialog, gpointer data) -> gboolean {
+		ScriptKind kind;
+		const char* initial = nullptr;
+		switch (webkit_script_dialog_get_dialog_type(dialog))
+		{
+			case WEBKIT_SCRIPT_DIALOG_ALERT: kind = ScriptKind::Alert; break;
+			case WEBKIT_SCRIPT_DIALOG_CONFIRM: kind = ScriptKind::Confirm; break;
+			case WEBKIT_SCRIPT_DIALOG_PROMPT:
+				kind = ScriptKind::Prompt;
+				initial = webkit_script_dialog_prompt_get_default_text(dialog);
+				break;
+			default: return FALSE;
+		}
+		ScriptReply reply;
+		if (!static_cast<Photino*>(data)->RequestInput(kind, webkit_script_dialog_get_message(dialog), initial, reply))
+			return FALSE;
+		if (kind == ScriptKind::Confirm)
+			webkit_script_dialog_confirm_set_confirmed(dialog, reply.answer == ScriptAnswer::Accept);
+		if (kind == ScriptKind::Prompt && reply.answer == ScriptAnswer::Accept)
+			webkit_script_dialog_prompt_set_text(dialog, reply.text ? reply.text : "");
+		return TRUE;
+	}), this);
+
 	g_signal_connect(_webview, "event", G_CALLBACK(+[](GtkWidget*, GdkEvent* event, gpointer data) -> gboolean {
 		return PhotinoBlocksZoom(event, static_cast<Photino*>(data)->_zoomEnabled);
 	}), this);

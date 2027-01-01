@@ -4,6 +4,8 @@
 
 *Unreleased*
 
+- Photino.Test now lets you compare browser dialogs with C# responses and see the values returned to JavaScript.
+- Added opt-in JavaScript alert, confirm and prompt callbacks on Windows, Linux and macOS through a versioned export (#180). Existing windows keep their default dialogs.
 - Fixed unwanted title bars on chromeless Linux windows with Wayland compositors that prefer server decorations. Turning transparency off now keeps chromeless windows frameless (#183).
 - Fixed a Windows crash when system settings change and one or both optional dark mode functions are unavailable (#162).
 - Photino.Test disables unavailable transparency, menu, notification and autofill buttons with explanatory tooltips. Take Picture becomes available when the camera is ready.

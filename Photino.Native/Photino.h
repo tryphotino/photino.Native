@@ -1,10 +1,12 @@
 #pragma once
 #include <string>
 #include <cstdint>
+#include <memory>
+#include <cstdlib>
 
 #ifdef _WIN32
 #include <Windows.h>
-#include <memory>
+#include <deque>
 #include <wil/com.h>
 #include <wil/resource.h>
 #include <WebView2.h>
@@ -45,6 +47,27 @@ struct Monitor
 };
 
 typedef void (*ACTION)();
+enum class ScriptKind : int { Alert, Confirm, Prompt };
+enum class ScriptAnswer : int { Unhandled, Dismiss, Accept };
+using DialogChar = NativeString::value_type;
+using InputDialogCallback = ScriptAnswer (*)(ScriptKind, const DialogChar*, const DialogChar*, DialogChar**);
+
+struct ScriptReply
+{
+	ScriptAnswer answer = ScriptAnswer::Unhandled;
+	DialogChar* text = nullptr;
+	ScriptReply() = default;
+	ScriptReply(const ScriptReply&) = delete;
+	ScriptReply& operator=(const ScriptReply&) = delete;
+	~ScriptReply()
+	{
+#ifdef _WIN32
+		CoTaskMemFree(text);
+#else
+		std::free(text);
+#endif
+	}
+};
 typedef char* (*WebObjectCallback)(const char* source, const char* request);
 typedef void (*WebMessageReceivedCallback)(AutoString message);
 
@@ -154,7 +177,8 @@ namespace PhotinoFeatures
     constexpr uint32_t Autoplay = 1u << 12;
     constexpr uint32_t Notifications = 1u << 13;
     constexpr uint32_t WindowFocus = 1u << 14;
-    constexpr uint32_t Common = UserZoom | NativeHandle | DisplayScale | Menus | Autoplay | Notifications | WindowFocus;
+    constexpr uint32_t InputDialogs = 1u << 15;
+    constexpr uint32_t Common = UserZoom | NativeHandle | DisplayScale | Menus | Autoplay | Notifications | WindowFocus | InputDialogs;
 }
 
 class Photino
@@ -163,6 +187,16 @@ private:
 	Photino() = default;
 	WebMessageReceivedCallback _webMessageReceivedCallback;
 	WebObjectCallback _webObjectCallback = nullptr;
+	InputDialogCallback _inputDialog = nullptr;
+#ifdef _WIN32
+	bool _scriptHookInstalled = false;
+	struct PendingScriptDialog {
+		wil::com_ptr<ICoreWebView2ScriptDialogOpeningEventArgs> args;
+		wil::com_ptr<ICoreWebView2Deferral> deferral;
+	};
+	std::deque<PendingScriptDialog> _pendingDialogs;
+	HRESULT ConfigureScriptDialogs(bool enabled);
+#endif
 	MovedCallback _movedCallback;
 	ResizedCallback _resizedCallback;
 	MaximizedCallback _maximizedCallback;
@@ -270,6 +304,20 @@ public:
 #endif
 	static uint32_t QueryCapabilities(Photino* window);
 	void SetWebObjectHandler(WebObjectCallback handler) { _webObjectCallback = handler; }
+	bool SetInputDialogHandler(InputDialogCallback callback)
+	{
+#ifdef _WIN32
+		if (_webviewWindow && FAILED(ConfigureScriptDialogs(callback != nullptr))) return false;
+#endif
+		_inputDialog = callback;
+		return true;
+	}
+	bool RequestInput(ScriptKind kind, const DialogChar* message, const DialogChar* initial, ScriptReply& reply)
+	{
+		if (!_inputDialog) return false;
+		reply.answer = _inputDialog(kind, message, initial, &reply.text);
+		return reply.answer != ScriptAnswer::Unhandled;
+	}
 	std::string CallWebObject(const char* source, const char* request);
 	bool _contextMenuEnabled;
 	bool _zoomEnabled;
@@ -279,6 +327,7 @@ public:
 	static void SetWebView2RuntimePath(AutoString pathToWebView2);
 	HWND getHwnd();
 	void WindowDestroyed();
+	void DispatchScriptDialog();
 	uint64_t DocumentId() const { return _documentId; }
 	HRESULT StartupResult() const { return _startupResult; }
 	void FailStartup(HRESULT error);

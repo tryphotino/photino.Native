@@ -184,6 +184,11 @@ extern "C"
 		return startupError[0] ? startupError : nullptr;
 	}
 
+	EXPORTED int Photino_SetInputDialogHandler_v1(Photino* instance, InputDialogCallback callback)
+	{
+		return instance && instance->SetInputDialogHandler(callback);
+	}
+
 	EXPORTED void Photino_SetWebObjectHandler_v1(Photino* instance, WebObjectCallback callback)
 	{
 		if (instance) instance->SetWebObjectHandler(callback);

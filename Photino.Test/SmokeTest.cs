@@ -12,6 +12,99 @@ internal static class SmokeTest
     [DllImport("Photino.Native", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern void Photino_SendDocumentMessage_win32_v1(IntPtr hwnd, ulong id, [MarshalAs(UnmanagedType.LPUTF8Str)] string message);
 
+    public static void VerifyDialogDemo()
+    {
+        var window = new PhotinoWindow().SetTemporaryFilesPath(SmokeProfile).SetNotificationsEnabled(false).SetMediaStreamEnabled(false);
+        var html = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", "main.html"));
+        const string probe = """
+            <script>
+            let step = 0;
+            window.external.receiveMessage(message => {
+                if (!message.startsWith('browser-settings|')) return;
+                const toggle = document.getElementById('dialogToggle');
+                if (toggle.disabled || toggle.getAttribute('aria-pressed') !== String(step === 1))
+                    return window.external.sendMessage('Unexpected toggle state');
+                if (step === 1) {
+                    for (const [id, expected] of [['demoAlert', 'Alert dismissed by C#.'], ['demoConfirm', 'confirm() returned true'],
+                        ['demoPrompt', 'prompt() returned "Hello, Photino from C#!"']]) {
+                        document.getElementById(id).click();
+                        if (document.getElementById('dialogResult').textContent !== expected)
+                            return window.external.sendMessage('Unexpected result for ' + id + ': ' + document.getElementById('dialogResult').textContent);
+                    }
+                }
+                if (++step === 3) window.external.sendMessage('passed');
+                else toggle.click();
+            });
+            </script>
+            """;
+
+        using var timeout = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
+        var page = html.Replace("</body>", probe + "</body>");
+        var toggles = 0;
+        string result = null;
+        window.WebMessageReceived += (_, message) =>
+        {
+            if (message == "browser-settings") Program.SendBrowserSettings(window);
+            else if (message == "toggle-dialog-demo")
+            {
+                toggles++;
+                Program.ToggleDialogDemo(window, () => window.LoadRawString(page.Replace("let step = 0;", $"let step = {toggles};")));
+            }
+            else
+            {
+                result = message;
+                window.Close();
+            }
+        };
+
+        window.LoadRawString(page).WaitForClose();
+        if (result != "passed" || toggles != 2) throw new InvalidOperationException(result ?? "Dialog demo closed early.");
+        Console.WriteLine("Dialog demo passed.");
+    }
+
+    public static void RunInputDialogs()
+    {
+        const string page = """
+            <meta charset="utf-8"><script>
+            alert("notice");
+            const answers = [confirm("yes"), confirm("no"), prompt("value", "seed"), prompt("empty"), prompt("cancel")];
+            window.external.sendMessage(JSON.stringify(answers));
+            </script>
+            """;
+        var window = new PhotinoWindow().SetNotificationsEnabled(false).SetTemporaryFilesPath(SmokeProfile);
+        if (!window.Capabilities.SupportsInputDialogInterception) throw new InvalidOperationException("Missing input dialog support.");
+
+        using var timeout = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(45), Timeout.InfiniteTimeSpan);
+        var calls = 0;
+        string result = null;
+        window.RegisterInputDialogRequestedHandler((_, e) =>
+        {
+            calls++;
+            if (e.Message == "notice")
+            {
+                var handler = window.InputDialogRequestedHandler;
+                window.InputDialogRequestedHandler = null;
+                window.InputDialogRequested += handler;
+            }
+
+            if (e is ConfirmInputDialogEventArgs confirm) confirm.SetDialogConfirmation(e.Message == "yes");
+            else if (e is PromptInputDialogEventArgs prompt && e.Message != "cancel")
+                prompt.SetDialogInput(e.Message == "empty" ? string.Empty : prompt.DefaultInput + " ✓");
+            else e.DismissDialog();
+        });
+
+        window.RegisterWebMessageReceivedHandler((_, message) =>
+        {
+            result = message;
+            window.InputDialogRequestedHandler = null;
+            window.Close();
+        });
+        window.LoadRawString(page).WaitForClose();
+
+        if (calls != 6 || result != """[true,false,"seed ✓","",null]""") throw new InvalidOperationException($"Unexpected dialog results ({calls} callbacks): {result}");
+        Console.WriteLine("Input dialog test passed.");
+    }
+
     public static void RunMessageStress()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("This test exercises Windows message dispatch.");

@@ -22,6 +22,7 @@
 #pragma warning(disable: 4996)		//disable warning about wcscpy vs. wcscpy_s
 
 #define WM_USER_INVOKE (WM_USER + 0x0002)
+#define WM_SCRIPT_DIALOG (WM_APP + 183)
 
 using namespace WinToastLib;
 using namespace Microsoft::WRL;
@@ -362,6 +363,8 @@ void Photino::WindowDestroyed()
 	windowDestroyed = true;
 	*_alive = false;
 	_documentId = 0;
+	auto pending = std::move(_pendingDialogs);
+	for (auto& dialog : pending) dialog.deferral->Complete();
 	_hWnd = nullptr;
 	if (_webviewController) _webviewController->Close();
 	_webviewWindow.reset();
@@ -516,6 +519,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		if (hwnd == messageLoopRootWindowHandle)
 			PostQuitMessage(0);
 
+		return 0;
+	}
+	case WM_SCRIPT_DIALOG:
+	{
+		auto found = hwndToPhotino.find(hwnd);
+		if (found != hwndToPhotino.end() && found->second) found->second->DispatchScriptDialog();
 		return 0;
 	}
 	case WM_USER_INVOKE:
@@ -1283,6 +1292,109 @@ void Photino::AttachWebView()
 }
 
 
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+struct PromptState {
+	PCWSTR message;
+	PCWSTR initial;
+	std::wstring result;
+};
+
+static INT_PTR CALLBACK PromptProc(HWND dlg, UINT msg, WPARAM command, LPARAM data)
+{
+	if (msg == WM_INITDIALOG) {
+		auto state = reinterpret_cast<PromptState*>(data);
+		SetWindowLongPtrW(dlg, DWLP_USER, data);
+		SetDlgItemTextW(dlg, 1001, state->message);
+		SetDlgItemTextW(dlg, 1002, state->initial);
+		return TRUE;
+	}
+	if (msg != WM_COMMAND) return FALSE;
+	if (LOWORD(command) == IDCANCEL) return EndDialog(dlg, IDCANCEL);
+	if (LOWORD(command) != IDOK) return FALSE;
+	auto state = reinterpret_cast<PromptState*>(GetWindowLongPtrW(dlg, DWLP_USER));
+	if (!state) return FALSE;
+	int size = GetWindowTextLengthW(GetDlgItem(dlg, 1002)) + 1;
+	try {
+		state->result.resize(size);
+		state->result.resize(GetDlgItemTextW(dlg, 1002, &state->result[0], size));
+	} catch (...) { return EndDialog(dlg, IDCANCEL); }
+	return EndDialog(dlg, IDOK);
+}
+
+void Photino::DispatchScriptDialog()
+{
+	if (_pendingDialogs.empty()) return;
+	auto pending = std::move(_pendingDialogs.front());
+	_pendingDialogs.pop_front();
+	auto complete = wil::scope_exit([&] { pending.deferral->Complete(); });
+	auto& args = pending.args;
+	COREWEBVIEW2_SCRIPT_DIALOG_KIND type;
+	wil::unique_cotaskmem_string message, initial;
+	if (FAILED(args->get_Kind(&type)) || FAILED(args->get_Message(&message))) return;
+	auto alive = _alive;
+	auto owner = _hWnd;
+	PCWSTR text = message ? message.get() : L"";
+	ScriptKind kind;
+	switch (type) {
+	case COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT: kind = ScriptKind::Alert; break;
+	case COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM: kind = ScriptKind::Confirm; break;
+	case COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT:
+		kind = ScriptKind::Prompt;
+		if (FAILED(args->get_DefaultText(&initial))) return;
+		break;
+	case COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD:
+		if (MessageBoxW(owner, L"Leave this page? Changes may not be saved.", L"Confirm", MB_OKCANCEL) == IDOK && *alive)
+			args->Accept();
+		return;
+	default: return;
+	}
+	ScriptReply reply;
+	PCWSTR value = initial ? initial.get() : L"";
+	bool handled = RequestInput(kind, text, value, reply);
+	if (!*alive) return;
+	if (handled) {
+		if (kind != ScriptKind::Alert && reply.answer != ScriptAnswer::Accept) return;
+		if (kind == ScriptKind::Prompt && FAILED(args->put_ResultText(reply.text ? reply.text : L""))) return;
+	} else if (kind == ScriptKind::Prompt) {
+		PromptState state{text, value, {}};
+		if (DialogBoxParamW(reinterpret_cast<HINSTANCE>(&__ImageBase), MAKEINTRESOURCEW(183),
+			owner, PromptProc, reinterpret_cast<LPARAM>(&state)) != IDOK || !*alive) return;
+		if (FAILED(args->put_ResultText(state.result.c_str()))) return;
+	} else {
+		bool confirm = kind == ScriptKind::Confirm;
+		if (MessageBoxW(owner, text, confirm ? L"Confirm" : L"Alert", confirm ? MB_OKCANCEL : MB_OK) != IDOK) return;
+	}
+	if (*alive) args->Accept();
+}
+
+HRESULT Photino::ConfigureScriptDialogs(bool enabled)
+{
+	wil::com_ptr<ICoreWebView2Settings> settings;
+	RETURN_IF_FAILED(_webviewWindow->get_Settings(&settings));
+	if (enabled && !_scriptHookInstalled) {
+		EventRegistrationToken token{};
+		// WebView2 forbids nested modal loops inside its event handlers.
+		RETURN_IF_FAILED(_webviewWindow->add_ScriptDialogOpening(Callback<ICoreWebView2ScriptDialogOpeningEventHandler>(
+			[this, alive = _alive](ICoreWebView2*, ICoreWebView2ScriptDialogOpeningEventArgs* args) -> HRESULT {
+				if (!*alive) return S_OK;
+				PendingScriptDialog pending;
+				pending.args = args;
+				RETURN_IF_FAILED(args->GetDeferral(&pending.deferral));
+				try { _pendingDialogs.push_back(pending); }
+				catch (...) { pending.deferral->Complete(); return E_OUTOFMEMORY; }
+				if (!PostMessageW(_hWnd, WM_SCRIPT_DIALOG, 0, 0)) {
+					_pendingDialogs.pop_back();
+					pending.deferral->Complete();
+					return E_FAIL;
+				}
+				return S_OK;
+			}).Get(), &token));
+		_scriptHookInstalled = true;
+	}
+	return settings->put_AreDefaultScriptDialogsEnabled(!enabled);
+}
+
 HRESULT Photino::ConfigureWebView()
 {
 	auto alive = _alive;
@@ -1292,7 +1404,11 @@ HRESULT Photino::ConfigureWebView()
 	RETURN_HR_IF_NULL(E_POINTER, Settings.get());
 	RETURN_IF_FAILED(Settings->put_AreHostObjectsAllowed(FALSE));
 	RETURN_IF_FAILED(Settings->put_IsScriptEnabled(TRUE));
-	RETURN_IF_FAILED(Settings->put_AreDefaultScriptDialogsEnabled(TRUE));
+	if (_inputDialog) {
+		RETURN_IF_FAILED(ConfigureScriptDialogs(true));
+	} else {
+		RETURN_IF_FAILED(Settings->put_AreDefaultScriptDialogsEnabled(TRUE));
+	}
 	RETURN_IF_FAILED(Settings->put_IsWebMessageEnabled(TRUE));
 	RETURN_IF_FAILED(ApplyZoomControls(Settings, _zoomEnabled));
 	RETURN_IF_FAILED(Settings->put_AreDefaultContextMenusEnabled(_contextMenuEnabled));

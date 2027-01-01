@@ -32,12 +32,34 @@
             showSetting('devTools', 'Dev Tools', devTools === 'True');
 
             const available = JSON.parse(controls || '{}');
+            const intercepting = available.intercepting === true;
+            const toggle = document.getElementById('dialogToggle');
+            if (toggle.getAttribute('aria-pressed') !== String(intercepting)) {
+                document.getElementById('dialogResult').textContent = !available.inputDialogs ? 'Only browser dialogs are available.' : intercepting
+                    ? 'C# will dismiss the alert, confirm Yes and return a greeting.'
+                    : 'Try a browser dialog, then turn on C# interception to compare.';
+            }
+            showSetting('dialogToggle', 'C# interception', intercepting);
             for (const button of document.querySelectorAll('button[data-feature]')) {
                 button.disabled = available[button.dataset.feature] !== true;
                 button.title = button.disabled ? button.dataset.unavailable : '';
             }
             window.dispatchEvent(new CustomEvent('camera-settings', { detail: available.camera === true }));
         });
+
+        function runDialogDemo(kind) {
+            const output = document.getElementById('dialogResult');
+            if (kind === 'alert') {
+                alert('Photino demo: Hello!');
+                output.textContent = document.getElementById('dialogToggle').getAttribute('aria-pressed') === 'true'
+                    ? 'Alert dismissed by C#.' : 'Alert closed.';
+            } else if (kind === 'confirm') {
+                output.textContent = 'confirm() returned ' + confirm('Photino demo: Continue?');
+            } else {
+                const answer = prompt('Photino demo: Your name?', 'Photino');
+                output.textContent = 'prompt() returned ' + JSON.stringify(answer);
+            }
+        }
 
         function showSetting(id, label, enabled) {
             const button = document.getElementById(id);
@@ -360,6 +382,14 @@
     <b>Native menu</b><br>
     Try Sample &rarr; Menu Tests on the main window to toggle Say Hello, add a command or remove the menu.
     <button disabled data-feature="menus" data-unavailable="Native menus are unavailable." onclick="window.external.sendMessage('reset-menu')">Restore Default Menu</button>
+    <br>
+    <b>JavaScript dialogs</b> <small>Changing interception reloads the page on Windows.</small><br>
+    <button id="dialogToggle" disabled data-feature="inputDialogs" data-unavailable="C# dialog interception is unavailable." onclick="this.disabled = true; window.external.sendMessage('toggle-dialog-demo')">C# interception (off)</button>
+    <button id="demoAlert" onclick="runDialogDemo('alert')">Alert</button>
+    <button id="demoConfirm" onclick="runDialogDemo('confirm')">Confirm</button>
+    <button id="demoPrompt" onclick="runDialogDemo('prompt')">Prompt</button>
+    <br>
+    <output id="dialogResult" aria-live="polite"></output>
     <br>
     <b>Dialogs</b><br>
     <button onclick="ShowOpenFile()">Open File Dialog</button>

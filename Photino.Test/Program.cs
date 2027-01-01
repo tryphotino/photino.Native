@@ -19,6 +19,18 @@ namespace Photino.NET
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Contains("--dialog-demo-test"))
+            {
+                SmokeTest.VerifyDialogDemo();
+                return;
+            }
+
+            if (args.Contains("--input-dialog-test"))
+            {
+                SmokeTest.RunInputDialogs();
+                return;
+            }
+
             if (args.Contains("--message-stress"))
             {
                 SmokeTest.RunMessageStress();
@@ -333,6 +345,34 @@ namespace Photino.NET
 
         private static void SendIconPreview(PhotinoWindow window) => window.SendWebMessage($"window-icon|{Path.GetFileNameWithoutExtension(window.IconFile)}");
 
+        private static bool DemoEnabled(PhotinoWindow window) => window.InputDialogRequestedHandler?.GetInvocationList().Contains((EventHandler<InputDialogEventArgs>)HandleDemoDialog) == true;
+
+        private static void HandleDemoDialog(object _, InputDialogEventArgs e)
+        {
+            if (e.Message == "Photino demo: Hello!") e.DismissDialog();
+            else if (e is ConfirmInputDialogEventArgs confirm && e.Message == "Photino demo: Continue?") confirm.SetDialogConfirmation(true);
+            else if (e is PromptInputDialogEventArgs prompt && e.Message == "Photino demo: Your name?")
+                prompt.SetDialogInput($"Hello, {prompt.DefaultInput} from C#!");
+        }
+
+        internal static void ToggleDialogDemo(PhotinoWindow window, Action reloadPage)
+        {
+            if (window.Capabilities.SupportsInputDialogInterception)
+            {
+                if (DemoEnabled(window)) window.InputDialogRequested -= HandleDemoDialog;
+                else window.InputDialogRequested += HandleDemoDialog;
+
+                // WebView2 reads AreDefaultScriptDialogsEnabled when loading a document.
+                if (OperatingSystem.IsWindows())
+                {
+                    reloadPage();
+                    return;
+                }
+            }
+
+            SendBrowserSettings(window);
+        }
+
         internal static void SendBrowserSettings(PhotinoWindow window)
         {
             var capabilities = window.Capabilities;
@@ -342,6 +382,8 @@ namespace Photino.NET
                 menus = capabilities.SupportsMenus,
                 notifications = capabilities.SupportsNotificationControl && window.NotificationsEnabled,
                 autofill = capabilities.SupportsBrowserAutoFillClearing,
+                inputDialogs = capabilities.SupportsInputDialogInterception,
+                intercepting = DemoEnabled(window),
                 camera = window.MediaStreamEnabled
             });
             window.SendWebMessage($"browser-settings|{window.ContextMenuEnabled}|{window.DevToolsEnabled}|{controls}");
@@ -356,6 +398,12 @@ namespace Photino.NET
             {
                 SendBrowserSettings(currentWindow);
                 SendIconPreview(currentWindow);
+                return;
+            }
+
+            if (message == "toggle-dialog-demo")
+            {
+                ToggleDialogDemo(currentWindow, () => currentWindow.Load(TestPage));
                 return;
             }
 

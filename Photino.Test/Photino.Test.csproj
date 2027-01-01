@@ -29,6 +29,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\photino.NET\Photino.NET\InputDialogEventArgs.cs" Link="InputDialogEventArgs.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebObjectRegistry.cs" Link="PhotinoWebObjectRegistry.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebMessageReceivedEventArgs.cs" Link="PhotinoWebMessageReceivedEventArgs.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebObject.cs" Link="PhotinoWebObject.cs" />

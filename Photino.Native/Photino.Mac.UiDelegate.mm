@@ -41,6 +41,11 @@ static NSString *MessageOrigin(WKScriptMessage *message)
         initiatedByFrame:(WKFrameInfo *)frame
         completionHandler:(void (^)(void))completionHandler
 {
+    ScriptReply reply;
+    if (photino && photino->RequestInput(ScriptKind::Alert, message.UTF8String, nullptr, reply)) {
+        completionHandler();
+        return;
+    }
     NSAlert* alert = [[NSAlert alloc] init];
 
     [alert setMessageText: @"Alert"];
@@ -58,6 +63,11 @@ static NSString *MessageOrigin(WKScriptMessage *message)
         initiatedByFrame:(WKFrameInfo *)frame
         completionHandler:(void (^)(BOOL result))completionHandler
 {
+    ScriptReply reply;
+    if (photino && photino->RequestInput(ScriptKind::Confirm, message.UTF8String, nullptr, reply)) {
+        completionHandler(reply.answer == ScriptAnswer::Accept);
+        return;
+    }
     NSAlert* alert = [[NSAlert alloc] init];
 
     [alert setMessageText: @"Confirm"];
@@ -78,6 +88,11 @@ static NSString *MessageOrigin(WKScriptMessage *message)
         initiatedByFrame:(WKFrameInfo *)frame
         completionHandler:(void (^)(NSString *result))completionHandler
 {
+    ScriptReply reply;
+    if (photino && photino->RequestInput(ScriptKind::Prompt, prompt.UTF8String, defaultText.UTF8String, reply)) {
+        completionHandler(reply.answer == ScriptAnswer::Accept ? [NSString stringWithUTF8String:reply.text ?: ""] : nil);
+        return;
+    }
     NSAlert* alert = [[NSAlert alloc] init];
 
     [alert setMessageText: @"Prompt"];
