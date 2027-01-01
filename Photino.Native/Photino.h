@@ -42,6 +42,14 @@ struct Monitor
 	double scale;
 };
 
+enum class PhotinoWindowProgressState 
+{
+	Error,
+	Paused,
+	Normal,
+	Indeterminate,
+};
+
 typedef void (*ACTION)();
 typedef char* (*WebObjectCallback)(const char* source, const char* request);
 typedef void (*WebMessageReceivedCallback)(AutoString message);
@@ -310,6 +318,9 @@ public:
 	void SetTitle(AutoString title);
 	void SetTopmost(bool topmost);
 	void SetZoom(int zoom);
+	void SetFlash(bool state);
+	void SetProgress(ULONGLONG current, ULONGLONG total, PhotinoWindowProgressState state);
+	void ClearProgress();
 
 	void ShowNotification(AutoString title, AutoString message);
 	void WaitForExit();
