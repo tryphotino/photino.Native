@@ -14,6 +14,8 @@
 #include <mutex>
 #include <WebView2EnvironmentOptions.h>
 #include <Shellscalingapi.h>
+#include <dwmapi.h>
+#pragma comment(lib, "Dwmapi.lib")
 
 #pragma comment(lib, "Shcore.lib")
 #pragma comment(lib, "Urlmon.lib")
@@ -282,7 +284,7 @@ Photino::Photino(PhotinoInitParams* initParams) : Photino()
 	// Apply any requested axis to the hidden window once the monitor DPI is known.
 	const bool defaultExtent = initParams->Width == CW_USEDEFAULT || initParams->Height == CW_USEDEFAULT;
 	_hWnd = CreateWindowEx(
-		initParams->Transparent ? WS_EX_LAYERED : 0, //WS_EX_OVERLAPPEDWINDOW, //An optional extended window style.
+		0,
 		CLASS_NAME,					//Window class
 		_windowTitle.c_str(),		//Window text
 		initParams->Chromeless || initParams->FullScreen ? WS_POPUP : WS_OVERLAPPEDWINDOW,	//Window style
@@ -434,29 +436,26 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		InvalidateRect(hwnd, NULL, TRUE);
 		break;
 	}
+	case WM_ERASEBKGND:
 	case WM_PAINT:
 	{
-		PAINTSTRUCT ps;
-		HDC hdc = BeginPaint(hwnd, &ps);
-
-		// Fill the background with the current theme color
-		if (IsDarkModeEnabled())
-		{
-			FillRect(hdc, &ps.rcPaint, darkBrush);
-			//SetTextColor(hdc, RGB(255,255,255));
-		}
-		else
-		{
-			FillRect(hdc, &ps.rcPaint, lightBrush);
-			//SetTextColor(hdc, RGB(0, 0, 0));
+		auto window = hwndToPhotino.find(hwnd);
+		bool transparent = false;
+		if (window != hwndToPhotino.end() && window->second)
+			window->second->GetTransparentEnabled(&transparent);
+		if (uMsg == WM_ERASEBKGND) {
+			if (transparent) return 1;
+			break;
 		}
 
-		// Draw some text
-		//SetBkMode(hdc, TRANSPARENT);
-		//TextOut(hdc, 10, 10, L"Hello, World! (Dynamic Theme)", 31);
-
+		// Keep the host surface transparent behind the WebView2 child window.
+		PAINTSTRUCT ps{};
+		auto dc = BeginPaint(hwnd, &ps);
+		auto brush = transparent ? static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))
+			: (IsDarkModeEnabled() ? darkBrush : lightBrush);
+		FillRect(dc, &ps.rcPaint, brush);
 		EndPaint(hwnd, &ps);
-		break;
+		return 0;
 	}
 	case WM_ACTIVATE:
 	{
@@ -852,14 +851,38 @@ void Photino::SendWebMessage(AutoString message)
 
 void Photino::SetTransparentEnabled(bool enabled)
 {
+	if (!_webviewController) {
+		// WindowCreated can run before the asynchronous WebView2 setup completes.
+		_transparentEnabled = enabled;
+		return;
+	}
+	auto controller = _webviewController.try_query<ICoreWebView2Controller2>();
+	if (!controller || !_hWnd) return;
+	COREWEBVIEW2_COLOR original{};
+	if (FAILED(controller->get_DefaultBackgroundColor(&original))) return;
+	if (enabled && original.A == 255) _opaqueWebViewColor = original;
+	auto color = enabled ? COREWEBVIEW2_COLOR{} : _opaqueWebViewColor;
+	if (FAILED(controller->put_DefaultBackgroundColor(color))) return;
+
+	DWM_BLURBEHIND blur{};
+	blur.dwFlags = DWM_BB_ENABLE;
+	blur.fEnable = enabled;
+	if (enabled) {
+		blur.dwFlags |= DWM_BB_BLURREGION;
+		blur.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
+		if (!blur.hRgnBlur) {
+			controller->put_DefaultBackgroundColor(original);
+			return;
+		}
+	}
+	auto hr = DwmEnableBlurBehindWindow(_hWnd, &blur);
+	if (blur.hRgnBlur) DeleteObject(blur.hRgnBlur);
+	if (FAILED(hr)) {
+		controller->put_DefaultBackgroundColor(original);
+		return;
+	}
 	_transparentEnabled = enabled;
-	if (!_webviewController) return;
-	auto controller2 = _webviewController.try_query<ICoreWebView2Controller2>();
-	if (!controller2) return;
-	COREWEBVIEW2_COLOR backgroundColor{};
-	controller2->get_DefaultBackgroundColor(&backgroundColor);
-	backgroundColor.A = enabled ? 0 : 255;
-	controller2->put_DefaultBackgroundColor(backgroundColor);
+	RedrawWindow(_hWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
 void Photino::SetContextMenuEnabled(bool enabled)
@@ -1345,7 +1368,10 @@ HRESULT Photino::ConfigureWebView()
 		.Get(),
 				&permissionRequestedToken));
 
-	if (_transparentEnabled) SetTransparentEnabled(true);
+	if (_transparentEnabled) {
+		_transparentEnabled = false;
+		SetTransparentEnabled(true);
+	}
 	if (_zoom != 100) SetZoom(_zoom);
 	RefitContent();
 	FocusWebView2();

@@ -25,6 +25,12 @@ namespace Photino.NET
                 return;
             }
 
+            if (args.Contains("--transparency-test"))
+            {
+                SmokeTest.VerifyTransparencyPixels();
+                return;
+            }
+
             if (args.Contains("--smoke-test"))
             {
                 SmokeTest.Run();
@@ -87,6 +93,7 @@ namespace Photino.NET
                 //Window settings
                 //.SetSingleInstanceMode(true, "Photino.Test is already running.", "Photino.Test")
                 .SetIconFile(iconFile)
+                //.SetMacApplicationIcon("wwwroot/test-check.png")  // Pass null to restore the bundle icon.
                 //.SetIconFile("photino-logo.ico", "Photino.Test.wwwroot")  // Requires the icon to be an embedded resource.
                 //.SetTitle($"My Photino Window {_windowNumber++}")
                 //.SetChromeless(true)

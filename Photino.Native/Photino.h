@@ -182,6 +182,7 @@ private:
 #ifdef _WIN32
 	static HINSTANCE _hInstance;
 	HWND _hWnd = nullptr;
+	COREWEBVIEW2_COLOR _opaqueWebViewColor{255, 255, 255, 255};
 	wil::unique_hicon _smallIcon;
 	wil::unique_hicon _largeIcon;
 	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
@@ -209,6 +210,8 @@ private:
 #elif __APPLE__
 	void InitializeMac(PhotinoInitParams* initParams);
 	NSWindow *_window = nil;
+	NSColor *_opaqueBackground = nil;
+	BOOL _originalOpaque = YES;
 	WKWebView *_webview = nil;
 	WKWebViewConfiguration *_webviewConfiguration = nil;
 	id _windowDelegate = nil;
@@ -314,6 +317,24 @@ public:
 	void GetPosition(int *x, int *y);
 	void GetResizable(bool *resizable);
 	unsigned int GetScreenDpi();
+	void* NativeWindowHandle() const
+	{
+#ifdef _WIN32
+		return _hWnd;
+#else
+		return _window;
+#endif
+	}
+	double DisplayScaleFactor() const
+	{
+#ifdef _WIN32
+		return GetDpiForWindow(_hWnd) / 96.0;
+#elif __linux__
+		return gtk_widget_get_scale_factor(_window);
+#else
+		return [_window backingScaleFactor];
+#endif
+	}
 	void GetSize(int *width, int *height);
 	AutoString GetTitle();
 	void GetTopmost(bool *topmost);

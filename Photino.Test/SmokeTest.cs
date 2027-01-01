@@ -153,6 +153,118 @@ internal static class SmokeTest
     [DllImport("libnotify.so.4", EntryPoint = "notify_is_initted")]
     private static extern int IsNotifyInitialized();
 
+    [DllImport("libgtk-3.so.0", EntryPoint = "gtk_widget_get_scale_factor")]
+    private static extern int GetGtkScale(IntPtr widget);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("gdi32.dll")]
+    private static extern uint GetPixel(IntPtr dc, int x, int y);
+
+    // Opt in on an unobstructed Windows desktop. Read only pixels inside the two test windows.
+    public static void VerifyTransparencyPixels()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        const string ready = "<script>window.onload=()=>window.external.sendMessage('ready')</script>";
+        using var timeout = new Timer(_ => Environment.Exit(1), null, TimeSpan.FromSeconds(30), Timeout.InfiniteTimeSpan);
+        var back = new PhotinoWindow().SetTemporaryFilesPath(SmokeProfile).SetNotificationsEnabled(false);
+        Task verification = null;
+        back.WebMessageReceived += (_, _) =>
+        {
+            var front = Program.CreateChildWindow(back);
+            front.WebMessageReceived += (_, _) =>
+            {
+                const uint show = 0x0040;
+                var topmost = new IntPtr(-1);
+                if (!SetWindowPos(back.NativeWindowHandle, topmost, 100, 100, 600, 480, show) ||
+                    !SetWindowPos(front.NativeWindowHandle, topmost, 200, 200, 360, 290, show))
+                    throw new InvalidOperationException("Could not position the test windows.");
+
+                verification = Task.Run(async () =>
+                {
+                    try
+                    {
+                        foreach (var transparent in new[] { false, true, false })
+                        {
+                            front.SetTransparent(transparent);
+                            var matched = false;
+                            for (var attempt = 0; attempt < 20 && !matched; attempt++)
+                            {
+                                await Task.Delay(100);
+                                front.Invoke(() => matched = CheckPixels(transparent));
+                            }
+
+                            if (!matched) throw new InvalidOperationException($"Unexpected pixels with transparency set to {transparent}.");
+                        }
+                    }
+                    finally
+                    {
+                        front.Close();
+                        back.Close();
+                    }
+                });
+            };
+            front.LoadRawString("<style>html,body{background:transparent;margin:0}aside{background:red;width:25vw;height:100vh}</style><aside></aside>" + ready).WaitForClose();
+        };
+        back.LoadRawString("<div style='position:fixed;inset:0;background:lime'></div>" + ready).WaitForClose();
+        if (verification == null) throw new InvalidOperationException("Test windows did not load.");
+        verification.GetAwaiter().GetResult();
+        Console.WriteLine("Windows transparency pixel test passed.");
+    }
+
+    private static bool CheckPixels(bool transparent)
+    {
+        var dc = GetDC(IntPtr.Zero);
+        try
+        {
+            const uint green = 0x00FF00;
+            const uint red = 0x0000FF;
+            const uint white = 0xFFFFFF;
+            return GetPixel(dc, 140, 340) == green && GetPixel(dc, 245, 345) == red && GetPixel(dc, 380, 345) == (transparent ? green : white);
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, dc);
+        }
+    }
+
+    private static void VerifyWindowIntegration(PhotinoWindow window)
+    {
+        var handle = window.NativeWindowHandle;
+        var scale = window.DisplayScaleFactor;
+        if (handle == IntPtr.Zero || !double.IsFinite(scale) || scale <= 0)
+            throw new InvalidOperationException("Invalid native window or backing scale.");
+        if (OperatingSystem.IsWindows() && (handle != window.WindowHandle || scale != window.ScreenDpi / 96d))
+            throw new InvalidOperationException("Windows handle or DPI scale mismatch.");
+        if (OperatingSystem.IsLinux() && GetGtkScale(handle) != scale)
+            throw new InvalidOperationException("GTK window scale mismatch.");
+        if (OperatingSystem.IsMacOS())
+        {
+            var documentIcon = window.IconFile;
+            window.SetMacApplicationIcon("wwwroot/test-check.png");
+            window.SetMacApplicationIcon(null);
+            if (window.IconFile != documentIcon) throw new InvalidOperationException("Dock icon replaced the document icon.");
+        }
+
+        if (OperatingSystem.IsLinux()) return;
+        if (window.Transparent) throw new InvalidOperationException("Window should start opaque.");
+        for (var i = 0; i < 3; i++)
+        {
+            window.SetTransparent(true);
+            if (!window.Transparent) throw new InvalidOperationException("Failed to enable transparency.");
+            window.SetTransparent(false);
+            if (window.Transparent || window.NativeWindowHandle != handle)
+                throw new InvalidOperationException("Restoring opacity changed the window.");
+        }
+    }
+
     public static void Run()
     {
         const string message = "Photino round trip ✓";
@@ -263,6 +375,7 @@ internal static class SmokeTest
                     window.SetMaxSize(680, 460).SetSize(800, 600);
                     sizingVerified &= HasWindowSize(window, 680, 460);
                 }
+                VerifyWindowIntegration(window);
                 if (!window.SendWebMessageAsync(message).IsCompletedSuccessfully) throw new InvalidOperationException("Owner-thread send did not complete.");
             }
             else
@@ -475,9 +588,10 @@ internal static class SmokeTest
         root.RegisterWebMessageReceivedHandler((_, _) =>
         {
             child = Program.CreateChildWindow(root);
+            if (!OperatingSystem.IsLinux()) child.SetTransparent(true);
             child.RegisterWebMessageReceivedHandler((_, _) =>
             {
-                childReceived = true;
+                childReceived = child.NativeWindowHandle != root.NativeWindowHandle && (OperatingSystem.IsLinux() || child.Transparent);
                 child.Close();
                 root.Close();
             });
@@ -493,6 +607,20 @@ internal static class SmokeTest
             {
                 closed.SetTitle("Closed");
                 throw new InvalidOperationException("Closed window accepted configuration.");
+            }
+            catch (ObjectDisposedException) { }
+
+            try
+            {
+                _ = closed.NativeWindowHandle;
+                throw new InvalidOperationException("Closed window returned a native handle.");
+            }
+            catch (ObjectDisposedException) { }
+
+            try
+            {
+                _ = closed.DisplayScaleFactor;
+                throw new InvalidOperationException("Closed window returned a scale.");
             }
             catch (ObjectDisposedException) { }
 

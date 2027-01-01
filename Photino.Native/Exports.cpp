@@ -370,6 +370,25 @@ extern "C"
 		instance->GetResizable(resizable);
 	}
 
+	EXPORTED void* Photino_NativeWindowHandle_v1(Photino* instance)
+	{
+		return instance ? instance->NativeWindowHandle() : nullptr;
+	}
+
+	EXPORTED double Photino_DisplayScaleFactor_v1(Photino* instance)
+	{
+		return instance ? instance->DisplayScaleFactor() : 0;
+	}
+
+	EXPORTED int Photino_SetTransparent_v1(Photino* instance, int enabled)
+	{
+		if (!instance) return 0;
+		instance->SetTransparentEnabled(enabled != 0);
+		bool actual = false;
+		instance->GetTransparentEnabled(&actual);
+		return actual == (enabled != 0);
+	}
+
 	EXPORTED unsigned int Photino_GetScreenDpi(Photino* instance)
 	{
 		return instance->GetScreenDpi();

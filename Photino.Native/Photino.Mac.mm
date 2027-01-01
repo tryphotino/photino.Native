@@ -322,8 +322,7 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
             defer: true];
     }
 
-    // Set transparency (not yet implemented)
-    _transparentEnabled = initParams->Transparent;
+    _transparentEnabled = false;
 
     // Set Window Delegate
     if (!_window) throw std::runtime_error("Failed to create the AppKit window.");
@@ -412,6 +411,7 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
     }
 
     AttachWebView();
+    if (initParams->Transparent) SetTransparentEnabled(true);
     SetUserAgent(initParams->UserAgent);
     SetZoom(initParams->Zoom);
     _dialog = new PhotinoDialog();
@@ -452,6 +452,7 @@ Photino::~Photino()
         [_windowDelegate release];
         [_webview release];
         [_webviewConfiguration release];
+        [_opaqueBackground release];
         [_window release];
     }
     delete _dialog;
@@ -517,9 +518,7 @@ void Photino::Close()
 
 void Photino::GetTransparentEnabled(bool* enabled)
 {
-    //! Not implemented (supported?) on macOS
-    // *enabled = _transparentEnabled;
-    *enabled = false;
+    *enabled = _transparentEnabled;
 }
 
 void Photino::GetContextMenuEnabled(bool* enabled)
@@ -756,7 +755,28 @@ void Photino::SetDevToolsEnabled(bool enabled)
 
 void Photino::SetTransparentEnabled(bool enabled)
 {
-    //! Not implemented (supported?) on macOS
+    if (!_webview || !_window || enabled == _transparentEnabled) return;
+    // WebKit versions differ in support for the drawsBackground key.
+    @try {
+        [_webview setValue:@(!enabled) forKey:@"drawsBackground"];
+    } @catch (NSException *exception) {
+        return;
+    }
+
+    if (enabled) {
+        _opaqueBackground = [[_window backgroundColor] retain];
+        _originalOpaque = [_window isOpaque];
+        [_window setOpaque:NO];
+        [_window setBackgroundColor:[NSColor clearColor]];
+    } else {
+        [_window setBackgroundColor:_opaqueBackground];
+        [_window setOpaque:_originalOpaque];
+        [_opaqueBackground release];
+        _opaqueBackground = nil;
+    }
+    _transparentEnabled = enabled;
+    [_webview setNeedsDisplay:YES];
+    [_window invalidateShadow];
 }
 
 void Photino::SetContextMenuEnabled(bool enabled)
@@ -769,6 +789,27 @@ void Photino::SetZoomEnabled(bool enabled)
 {
     _zoomEnabled = enabled;
     [_webview setAllowsMagnification:enabled];
+}
+
+// The Dock icon belongs to the application, independently of each window's document icon.
+extern "C" int Photino_SetApplicationIcon_mac_v1(const char* path)
+{
+    if (![NSThread isMainThread] || !NSApp) return 0;
+    @autoreleasepool {
+        @try {
+            if (!path) {
+                [NSApp setApplicationIconImage:nil];
+                return 1;
+            }
+            NSString* file = [NSString stringWithUTF8String:path];
+            NSImage* image = [[[NSImage alloc] initWithContentsOfFile:file] autorelease];
+            if (![image isValid]) return 0;
+            [NSApp setApplicationIconImage:image];
+            return 1;
+        } @catch (NSException *exception) {
+            return 0;
+        }
+    }
 }
 
 void Photino::SetIconFile(AutoString filename)

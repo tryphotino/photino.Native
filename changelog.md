@@ -2,6 +2,8 @@
 
 ## 5.0.0-alpha.3
 
+- Added native window and display scale access on all desktop platforms, runtime Windows and macOS transparency, and an optional application-wide Dock icon on macOS. Existing window icon behavior is unchanged.
+
 - Linux and macOS honor user zoom settings at startup and at runtime. Programmatic zoom remains available.
 - macOS can require a user gesture for media playback. Linux and macOS honor disabled native notifications.
 
