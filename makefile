@@ -54,6 +54,12 @@ install-linux-dependencies:
 	&& sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libnotify4 libnotify-dev
 
 # Run in a desktop session with the same WebKit dependencies as the Linux build.
+.PHONY: test-linux-chrome
+test-linux-chrome:
+	@set -e; scratch=$$(mktemp -d); trap 'rm -f "$$scratch/test"; rmdir "$$scratch"' EXIT; \
+		$(CC) -std=c++20 Photino.Test/LinuxChromeTest.cpp -o "$$scratch/test" `pkg-config --cflags --libs gtk+-3.0` -ldl; \
+		"$$scratch/test"
+
 .PHONY: test-linux-context
 test-linux-context:
 	@set -e; scratch=$$(mktemp -d); trap 'rm -rf -- "$$scratch"' EXIT; \

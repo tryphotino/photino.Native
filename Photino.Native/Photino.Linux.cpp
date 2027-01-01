@@ -2,6 +2,7 @@
 #include "Photino.h"
 #include "Photino.Dialog.h"
 #include "Photino.Linux.Context.h"
+#include "Photino.Linux.Chrome.h"
 #include "Photino.Linux.Zoom.h"
 #include <algorithm>
 #include <mutex>
@@ -167,6 +168,10 @@ Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photin
 	_parent = initParams->ParentInstance;
 
 	_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+	_chromeless = initParams->Chromeless;
+	if (_chromeless)
+		PhotinoChrome::ConfigureChromeless(GTK_WINDOW(_window),
+			PhotinoChrome::PrefersServerDecorations(gtk_widget_get_display(_window)));
 	if (_notificationsEnabled)
 	{
 		if (!notificationUsers && !notify_is_initted())
@@ -205,9 +210,6 @@ Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photin
 	}
 
 	SetTitle(_windowTitle.data());
-
-	if (initParams->Chromeless)
-		gtk_window_set_decorated(GTK_WINDOW(_window), false);
 
 	if (initParams->WindowIconFile != NULL && strlen(initParams->WindowIconFile) > 0)
 		Photino::SetIconFile(initParams->WindowIconFile);
@@ -692,7 +694,7 @@ void Photino::SetTransparentEnabled(bool enabled)
 	if (!_webview) return;
 	_transparentEnabled = enabled;
 
-	gtk_window_set_decorated(GTK_WINDOW(_window), !enabled);	//hide/show window chrome
+	PhotinoChrome::UpdateTransparency(GTK_WINDOW(_window), _chromeless, enabled);
 
 	GdkScreen* screen = gtk_window_get_screen(GTK_WINDOW(_window));
 	GdkVisual* rgba_visual = gdk_screen_get_rgba_visual(screen);

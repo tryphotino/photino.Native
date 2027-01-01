@@ -297,6 +297,7 @@ public:
 	WebKitSettings* create_webkit_settings();
 	void set_webkit_customsettings(WebKitSettings* settings);
 	GtkWidget *_window = nullptr;
+	bool _chromeless = false;
 	int _lastHeight = 0;
 	int _lastWidth = 0;
 	int _lastTop = 0;

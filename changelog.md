@@ -4,6 +4,7 @@
 
 *Unreleased*
 
+- Fixed unwanted title bars on chromeless Linux windows with Wayland compositors that prefer server decorations. Turning transparency off now keeps chromeless windows frameless (#183).
 - Fixed a Windows crash when system settings change and one or both optional dark mode functions are unavailable (#162).
 - Photino.Test disables unavailable transparency, menu, notification and autofill buttons with explanatory tooltips. Take Picture becomes available when the camera is ready.
 - Added a versioned desktop capability query for startup and live windows. Photino.Test now shows supported features and checks availability before toggling transparency or clearing browser autofill.
