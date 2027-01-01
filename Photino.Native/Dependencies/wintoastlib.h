@@ -38,6 +38,8 @@
 #include <string.h>
 #include <vector>
 #include <map>
+#include <memory>
+#include <mutex>
 using namespace Microsoft::WRL;
 using namespace ABI::Windows::Data::Xml::Dom;
 using namespace ABI::Windows::Foundation;
@@ -46,6 +48,34 @@ using namespace Windows::Foundation;
 
 
 namespace WinToastLib {
+
+    // WinRT can deliver terminal events on a different thread, including
+    // during Show or Hide. Never release a COM object while holding the lock.
+    class ToastBuffer {
+        std::mutex mutex;
+        std::map<INT64, ComPtr<IToastNotification>> active;
+    public:
+        bool add(INT64 id, const ComPtr<IToastNotification>& toast) {
+            std::lock_guard<std::mutex> lock(mutex);
+            return active.emplace(id, toast).second;
+        }
+
+        ComPtr<IToastNotification> take(INT64 id, IToastNotification* expected = nullptr) {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = active.find(id);
+            if (it == active.end() || (expected && it->second.Get() != expected)) return {};
+            auto toast = std::move(it->second);
+            active.erase(it);
+            return toast;
+        }
+
+        std::map<INT64, ComPtr<IToastNotification>> drain() {
+            std::map<INT64, ComPtr<IToastNotification>> result;
+            std::lock_guard<std::mutex> lock(mutex);
+            result.swap(active);
+            return result;
+        }
+    };
 
     class IWinToastHandler {
     public:
@@ -216,7 +246,7 @@ namespace WinToastLib {
         ShortcutPolicy                                  _shortcutPolicy{SHORTCUT_POLICY_REQUIRE_CREATE};
         std::wstring                                    _appName{};
         std::wstring                                    _aumi{};
-        std::map<INT64, ComPtr<IToastNotification>>     _buffer{};
+        std::shared_ptr<ToastBuffer> _buffer = std::make_shared<ToastBuffer>();
 
         HRESULT validateShellLinkHelper(_Out_ bool& wasChanged);
         HRESULT createShellLinkHelper();

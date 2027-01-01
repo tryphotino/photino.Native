@@ -236,14 +236,16 @@ namespace Util {
     }
 
 
-    inline PCWSTR AsString(ComPtr<IXmlDocument> &xmlDocument) {
-        HSTRING xml;
+    struct OwnedString {
+        HSTRING value = nullptr;
+        ~OwnedString() { if (value) DllImporter::WindowsDeleteString(value); }
+    };
+
+    inline std::wstring AsString(ComPtr<IXmlDocument> &xmlDocument) {
+        OwnedString xml;
         ComPtr<IXmlNodeSerializer> ser;
-        HRESULT hr = xmlDocument.As<IXmlNodeSerializer>(&ser);
-        hr = ser->GetXml(&xml);
-        if (SUCCEEDED(hr))
-            return DllImporter::WindowsGetStringRawBuffer(xml, nullptr);
-        return nullptr;
+        if (FAILED(xmlDocument.As(&ser)) || FAILED(ser->GetXml(&xml.value))) return {};
+        return DllImporter::WindowsGetStringRawBuffer(xml.value, nullptr);
     }
 
     inline PCWSTR AsString(HSTRING hstring) {
@@ -264,20 +266,26 @@ namespace Util {
         return hr;
     }
 
-    inline HRESULT setEventHandlers(_In_ IToastNotification* notification, _In_ std::shared_ptr<IWinToastHandler> eventHandler, _In_ INT64 expirationTime) {
+    inline HRESULT setEventHandlers(IToastNotification* notification, std::shared_ptr<IWinToastHandler> eventHandler,
+                                    INT64 expirationTime, std::weak_ptr<ToastBuffer> buffer, INT64 id) {
+        // The notification owns its callbacks. A strong reference back to
+        // either the notification or its buffer would create a cycle.
+        auto finish = [buffer, id, notification]() {
+            auto owner = buffer.lock();
+            return owner ? owner->take(id, notification) : ComPtr<IToastNotification>{};
+        };
         EventRegistrationToken activatedToken, dismissedToken, failedToken;
         HRESULT hr = notification->add_Activated(
                     Callback < Implements < RuntimeClassFlags<ClassicCom>,
                     ITypedEventHandler<ToastNotification*, IInspectable* >> >(
-                    [eventHandler](IToastNotification*, IInspectable* inspectable)
+                    [eventHandler, finish](IToastNotification*, IInspectable* inspectable)
                 {
-                    IToastActivatedEventArgs *activatedEventArgs;
-                    HRESULT hr = inspectable->QueryInterface(&activatedEventArgs);
-                    if (SUCCEEDED(hr)) {
-                        HSTRING argumentsHandle;
-                        hr = activatedEventArgs->get_Arguments(&argumentsHandle);
-                        if (SUCCEEDED(hr)) {
-                            PCWSTR arguments = Util::AsString(argumentsHandle);
+                    auto keepAlive = finish();
+                    ComPtr<IToastActivatedEventArgs> activatedEventArgs;
+                    if (inspectable && SUCCEEDED(inspectable->QueryInterface(IID_PPV_ARGS(&activatedEventArgs)))) {
+                        OwnedString argumentsHandle;
+                        if (SUCCEEDED(activatedEventArgs->get_Arguments(&argumentsHandle.value))) {
+                            PCWSTR arguments = Util::AsString(argumentsHandle.value);
                             if (arguments && *arguments) {
                                 eventHandler->toastActivated(static_cast<int>(wcstol(arguments, nullptr, 10)));
                                 return S_OK;
@@ -291,10 +299,11 @@ namespace Util {
         if (SUCCEEDED(hr)) {
             hr = notification->add_Dismissed(Callback < Implements < RuntimeClassFlags<ClassicCom>,
                      ITypedEventHandler<ToastNotification*, ToastDismissedEventArgs* >> >(
-                     [eventHandler, expirationTime](IToastNotification*, IToastDismissedEventArgs* e)
+                     [eventHandler, expirationTime, finish](IToastNotification*, IToastDismissedEventArgs* e)
                  {
+                     auto keepAlive = finish();
                      ToastDismissalReason reason;
-                     if (SUCCEEDED(e->get_Reason(&reason)))
+                     if (e && SUCCEEDED(e->get_Reason(&reason)))
                      {
                          if (reason == ToastDismissalReason_UserCanceled && expirationTime && InternalDateTime::Now() >= expirationTime)
                             reason = ToastDismissalReason_TimedOut;
@@ -305,8 +314,9 @@ namespace Util {
             if (SUCCEEDED(hr)) {
                 hr = notification->add_Failed(Callback < Implements < RuntimeClassFlags<ClassicCom>,
                     ITypedEventHandler<ToastNotification*, ToastFailedEventArgs* >> >(
-                    [eventHandler](IToastNotification*, IToastFailedEventArgs*)
+                    [eventHandler, finish](IToastNotification*, IToastFailedEventArgs*)
                 {
+                    auto keepAlive = finish();
                     eventHandler->toastFailed();
                     return S_OK;
                 }).Get(), &failedToken);
@@ -376,6 +386,7 @@ WinToast::WinToast() :
 }
 
 WinToast::~WinToast() {
+    _buffer.reset();
     if (_hasCoInitialized) {
         CoUninitialize();
     }
@@ -396,12 +407,8 @@ void WinToast::setShortcutPolicy(_In_ ShortcutPolicy shortcutPolicy) {
 }
 
 bool WinToast::isCompatible() {
-	DllImporter::initialize();
-    return !((DllImporter::SetCurrentProcessExplicitAppUserModelID == nullptr)
-        || (DllImporter::PropVariantToString == nullptr)
-        || (DllImporter::RoGetActivationFactory == nullptr)
-        || (DllImporter::WindowsCreateStringReference == nullptr)
-        || (DllImporter::WindowsDeleteString == nullptr));
+    static const bool compatible = SUCCEEDED(DllImporter::initialize());
+    return compatible;
 }
 
 bool WinToastLib::WinToast::isSupportingModernFeatures() {
@@ -661,7 +668,7 @@ INT64 WinToast::showToast(_In_ const WinToastTemplate& toast, _In_  IWinToastHan
             hr = DllImporter::Wrap_GetActivationFactory(WinToastStringWrapper(RuntimeClass_Windows_UI_Notifications_ToastNotification).Get(), &notificationFactory);
             if (SUCCEEDED(hr)) {
 				ComPtr<IXmlDocument> xmlDocument;
-				HRESULT hr = notificationManager->GetTemplateContent(ToastTemplateType(toast.type()), &xmlDocument);
+				hr = notificationManager->GetTemplateContent(ToastTemplateType(toast.type()), &xmlDocument);
                 if (SUCCEEDED(hr)) {
                     for (UINT32 i = 0, fieldsCount = static_cast<UINT32>(toast.textFieldsCount()); i < fieldsCount && SUCCEEDED(hr); i++) {
                         hr = setTextFieldHelper(xmlDocument.Get(), toast.textField(WinToastTemplate::TextField(i)), i);
@@ -715,23 +722,22 @@ INT64 WinToast::showToast(_In_ const WinToastTemplate& toast, _In_  IWinToastHan
                                 }
 
                                 if (SUCCEEDED(hr)) {
-                                    hr = Util::setEventHandlers(notification.Get(), eventHandler, expiration);
-                                    if (FAILED(hr)) {
-                                        setError(error, WinToastError::InvalidHandler);
-                                    }
-                                }
-
-                                if (SUCCEEDED(hr)) {
                                     GUID guid;
                                     hr = CoCreateGuid(&guid);
                                     if (SUCCEEDED(hr)) {
                                         id = guid.Data1;
-                                        _buffer[id] = notification;
-                                        DEBUG_MSG("xml: " << Util::AsString(xmlDocument));
-                                        hr = notifier->Show(notification.Get());
-                                        if (FAILED(hr)) {
-                                            setError(error, WinToastError::NotDisplayed);
-                                        }
+                                        hr = Util::setEventHandlers(notification.Get(), eventHandler, expiration, _buffer, id);
+                                        if (FAILED(hr)) setError(error, WinToastError::InvalidHandler);
+                                    }
+                                }
+
+                                if (SUCCEEDED(hr)) {
+                                    DEBUG_MSG("xml: " << Util::AsString(xmlDocument));
+                                    if (!_buffer->add(id, notification)) return -1;
+                                    hr = notifier->Show(notification.Get());
+                                    if (FAILED(hr)) {
+                                        _buffer->take(id, notification.Get());
+                                        setError(error, WinToastError::NotDisplayed);
                                     }
                                 }
                             }
@@ -761,27 +767,19 @@ bool WinToast::hideToast(_In_ INT64 id) {
         return false;
     }
 
-    if (_buffer.find(id) != _buffer.end()) {
-        auto succeded = false;
-        auto notify = notifier(&succeded);
-		if (succeded) {
-            auto result = notify->Hide(_buffer[id].Get());
-            _buffer.erase(id);
-            return SUCCEEDED(result);
-		}
-	}
-    return false;
+    auto succeeded = false;
+    auto notify = notifier(&succeeded);
+    if (!succeeded) return false;
+    auto toast = _buffer->take(id);
+    return toast && SUCCEEDED(notify->Hide(toast.Get()));
 }
 
 void WinToast::clear() {
     auto succeded = false;
     auto notify = notifier(&succeded);
 	if (succeded) {
-		auto end = _buffer.end();
-		for (auto it = _buffer.begin(); it != end; ++it) {
-			notify->Hide(it->second.Get());
-		}
-        _buffer.clear();
+        for (auto& entry : _buffer->drain())
+            notify->Hide(entry.second.Get());
 	}
 }
 

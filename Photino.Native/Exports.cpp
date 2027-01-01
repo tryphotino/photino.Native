@@ -166,13 +166,12 @@ std::string Photino::CallWebObject(const char* source, const char* request)
 	if (!_webObjectCallback || !source || !request) return R"({"error":"Call unavailable"})";
 	auto response = _webObjectCallback(source, request);
 	if (!response) return R"({"error":"Call failed"})";
-	std::string result(response);
 #ifdef _WIN32
-	CoTaskMemFree(response);
+	wil::unique_cotaskmem owner(response);
 #else
-	free(response);
+	std::unique_ptr<char, decltype(&std::free)> owner(response, &std::free);
 #endif
-	return result;
+	return std::string(response);
 }
 
 static thread_local char startupError[512];

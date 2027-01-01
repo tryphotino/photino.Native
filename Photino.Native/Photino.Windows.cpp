@@ -34,6 +34,11 @@ thread_local HWND messageLoopRootWindowHandle;
 static thread_local bool windowDestroyed;
 static thread_local ACTION afterWindowDestroyed;
 thread_local std::map<HWND, Photino*> hwndToPhotino;
+static Photino* FindWindowOwner(HWND hwnd)
+{
+	auto found = hwndToPhotino.find(hwnd);
+	return found == hwndToPhotino.end() ? nullptr : found->second;
+}
 namespace
 {
 	// Install() can run in WindowCreated, before the message loop starts.
@@ -363,13 +368,12 @@ void Photino::WindowDestroyed()
 	windowDestroyed = true;
 	*_alive = false;
 	_documentId = 0;
+	_hWnd = nullptr;
+	// Completion and controller shutdown can pump messages. Invalidate the
+	// window first and complete outstanding requests before closing WebView2.
 	auto pending = std::move(_pendingDialogs);
 	for (auto& dialog : pending) dialog.deferral->Complete();
-	_hWnd = nullptr;
-	if (_webviewController) _webviewController->Close();
-	_webviewWindow.reset();
-	_webviewController.reset();
-	_webviewEnvironment.reset();
+	CloseWebView();
 }
 
 void Photino::FailStartup(HRESULT error)
@@ -462,7 +466,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_ACTIVATE:
 	{
-		Photino* Photino = hwndToPhotino[hwnd];
+		Photino* Photino = FindWindowOwner(hwnd);
 		if (!Photino) break;
 		if (LOWORD(wParam) == WA_INACTIVE) 
 		{
@@ -471,7 +475,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		else 
 		{
 			Photino->FocusWebView2();
-			Photino->InvokeFocusIn();
+			if (FindWindowOwner(hwnd) == Photino) Photino->InvokeFocusIn();
 
 			return 0;
 		}
@@ -479,12 +483,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_CLOSE:
 	{
-		Photino* Photino = hwndToPhotino[hwnd];
+		Photino* Photino = FindWindowOwner(hwnd);
 		if (Photino)
 		{
 			bool doNotClose = Photino->InvokeClose();
 
-			if (!doNotClose)
+			if (!doNotClose && FindWindowOwner(hwnd) == Photino)
 			{
 				DestroyWindow(hwnd);
 			}
@@ -494,6 +498,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_DESTROY:
 	{
+		auto window = FindWindowOwner(hwnd);
+		hwndToPhotino.erase(hwnd);
+		if (window) window->WindowDestroyed();
 		if (hwnd == menuWindow)
 		{
 			auto callback = menuCallback;
@@ -503,19 +510,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			menuCommands.clear();
 			if (callback) callback(nullptr);
 		}
-		Photino* Photino = hwndToPhotino[hwnd];
-		if (Photino)
-		{
-			Photino->CloseWebView();
-		}
 		// Only terminate the message loop if the window being closed is the one that
 		// started the message loop
-		auto found = hwndToPhotino.find(hwnd);
-		if (found != hwndToPhotino.end()) {
-			auto window = found->second;
-			hwndToPhotino.erase(found);
-			if (window) window->WindowDestroyed();
-		}
 		if (hwnd == messageLoopRootWindowHandle)
 			PostQuitMessage(0);
 
@@ -544,7 +540,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_GETMINMAXINFO:
 	{
-		Photino* Photino = hwndToPhotino[hwnd];
+		Photino* Photino = FindWindowOwner(hwnd);
 		if (Photino == NULL)
 			return 0;
 
@@ -562,13 +558,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_SIZE:
 	{
-		Photino* Photino = hwndToPhotino[hwnd];
+		Photino* Photino = FindWindowOwner(hwnd);
 		if (Photino)
 		{
 			Photino->RefitContent();
+			if (FindWindowOwner(hwnd) != Photino) return 0;
 			int width, height;
 			Photino->GetSize(&width, &height);
 			Photino->InvokeResize(width, height);
+			if (FindWindowOwner(hwnd) != Photino) return 0;
 
 			if (LOWORD(wParam) == SIZE_MAXIMIZED) {
 				Photino->InvokeMaximized();
@@ -584,7 +582,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	}
 	case WM_MOVE:
 	{
-		Photino* Photino = hwndToPhotino[hwnd];
+		Photino* Photino = FindWindowOwner(hwnd);
 		if (Photino)
 		{
 			//Photino->NotifyWebView2WindowMove();
@@ -596,16 +594,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		}
 		return 0;
 	}
-	case WM_MOVING:
-	{
-		Photino* Photino = hwndToPhotino[hwnd];
-		if (Photino)
-		{
-			//Photino->NotifyWebView2WindowMove();
-			//Photino->RefitContent();
-		}
-	}
-	break;
 	}
 
 	return DefWindowProc(hwnd, uMsg, wParam, lParam);
@@ -613,22 +601,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
 void Photino::CloseWebView()
 {
-	if (_webviewController != nullptr)
-	{
-		_webviewController->Close();
-		_webviewController = nullptr;
-	}
-
-	if (_webviewWindow != nullptr)
-	{
-		_webviewWindow->Stop();
-		_webviewWindow = nullptr;
-	}
-
-	if (_webviewEnvironment != nullptr)
-	{
-		_webviewEnvironment = nullptr;
-	}
+	auto environment = std::move(_webviewEnvironment);
+	auto controller = std::move(_webviewController);
+	auto webview = std::move(_webviewWindow);
+	if (webview) webview->Stop();
+	if (controller) controller->Close();
 }
 
 
@@ -1089,7 +1066,7 @@ void Photino::ShowNotification(AutoString title, AutoString body)
 		toast.setTextField(ToUTF16String(body), WinToastTemplate::SecondLine);
 		if (!_iconFileName.empty())
 			toast.setImagePath(this->_iconFileName);
-		WinToast::instance()->showToast(toast, new WinToastHandler(_hWnd));
+		WinToast::instance()->showToast(toast, new WinToastHandler(_hWnd, _alive));
 	}
 }
 
@@ -1172,15 +1149,38 @@ std::wstring Photino::ToUTF16String(AutoString source)
 	return result;
 }
 
+HRESULT Photino::ReceiveWebMessage(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args)
+{
+	auto alive = _alive;
+	wil::unique_cotaskmem_string message;
+	const bool isText = SUCCEEDED(args->TryGetWebMessageAsString(&message));
+	wil::unique_cotaskmem_string source;
+	std::string utf8;
+	wil::unique_cotaskmem_string current;
+	if (SUCCEEDED(args->get_Source(&source)) && source &&
+		SUCCEEDED(webview->get_Source(&current)) && current && wcscmp(current.get(), source.get()) == 0) {
+		int length = WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, nullptr, 0, nullptr, nullptr);
+		if (length > 0) {
+			utf8.resize(length);
+			WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
+		}
+	}
+	if (!*alive) return S_OK;
+	if (!isText) return HandleWebObjectCall(webview, args, utf8.c_str());
+	DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
+	return S_OK;
+}
+
 HRESULT Photino::HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args, const char* source)
 {
+	auto alive = _alive;
 	wil::unique_cotaskmem_string raw;
 	RETURN_IF_FAILED(args->get_WebMessageAsJson(&raw));
+	if (!*alive || !raw) return S_OK;
 	auto call = nlohmann::json::parse(std::wstring(raw.get()), nullptr, false);
 	if (!call.is_object() || !call.contains("photinoRequest") ||
 		!call["photinoRequest"].is_string() || !call.contains("body") ||
 		!call["body"].is_string()) return S_OK;
-	auto alive = _alive;
 	auto document = _documentId;
 	auto result = CallWebObject(document && *source ? source : nullptr, call["body"].get_ref<const std::string&>().c_str());
 	if (*alive && document && document == _documentId) {
@@ -1428,23 +1428,11 @@ HRESULT Photino::ConfigureWebView()
 	EventRegistrationToken webMessageToken;
 	RETURN_IF_FAILED(_webviewWindow->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
 		[this, alive](ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-			if (!*alive) return S_OK;
-			wil::unique_cotaskmem_string message;
-			const bool isText = SUCCEEDED(args->TryGetWebMessageAsString(&message));
-			wil::unique_cotaskmem_string source;
-			std::string utf8;
-			wil::unique_cotaskmem_string current;
-			if (SUCCEEDED(args->get_Source(&source)) && source &&
-				SUCCEEDED(webview->get_Source(&current)) && current && wcscmp(current.get(), source.get()) == 0) {
-				int length = WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, nullptr, 0, nullptr, nullptr);
-				if (length > 0) {
-					utf8.resize(length);
-					WideCharToMultiByte(CP_UTF8, 0, source.get(), -1, &utf8[0], length, nullptr, nullptr);
-				}
-			}
-			if (!isText) return HandleWebObjectCall(webview, args, utf8.c_str());
-			DeliverWebMessage(_webMessageReceivedCallback, message.get(), utf8.empty() ? nullptr : utf8.c_str());
-			return S_OK;
+			try {
+				if (!*alive) return S_OK;
+				return ReceiveWebMessage(webview, args);
+			} catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+			catch (...) { return E_FAIL; }
 		}).Get(), &webMessageToken));
 
 	EventRegistrationToken webResourceRequestedToken;
