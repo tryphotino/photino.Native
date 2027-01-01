@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Linux, draggable elements inside open shadow roots now receive the same fallback as other elements when the app supplies no drag data (#152).
+
 - On Windows, moving between displays with different scale factors now preserves logical window sizes more accurately. Updating size limits also corrects one-pixel violations without rounding the other dimension (#153).
 
 - On macOS, a queued fullscreen reversal no longer interrupts a newer system transition. Fullscreen windows also report `Maximized` as false when the Dock and menu bar are hidden (#182).

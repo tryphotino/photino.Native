@@ -12,7 +12,41 @@ static void* Serve(char* url, int* size, char** type)
 {
     if (strcmp(url, "app://localhost/") != 0) return nullptr;
     ++requests;
-    const char page[] = R"(<script>window.onload=()=>window.external.sendMessage('ready')</script>)";
+    // Capture the document-end listener. Script-created events cannot be trusted,
+    // so simulate that flag while using WebKit's real event path and DataTransfer.
+    const char page[] = R"JS(<div id="host"></div><script>
+        const register = window.addEventListener;
+        let fallback;
+        window.addEventListener = function(type, listener, ...options) {
+            if (type === "dragstart") fallback = listener;
+            return register.call(this, type, listener, ...options);
+        };
+        window.onload = () => {
+            delete window.addEventListener;
+            const host = document.getElementById("host");
+            const inner = host.attachShadow({mode:"open"}).appendChild(document.createElement("div"));
+            const ordinary = document.body.appendChild(document.createElement("div"));
+            inner.draggable = ordinary.draggable = true;
+            const format = "application/x-photino-drag";
+            function check(source, expected, {trusted=true, canceled=false, text=false} = {}) {
+                const data = new DataTransfer();
+                if (text) data.setData("text/plain", "app");
+                const event = new DragEvent("dragstart", {bubbles:true, composed:true, cancelable:true, dataTransfer:data});
+                if (canceled) event.preventDefault();
+                let called = false;
+                window.addEventListener("dragstart", e => {
+                    fallback({target:e.target, composedPath:()=>e.composedPath(), isTrusted:trusted,
+                              defaultPrevented:e.defaultPrevented, dataTransfer:data});
+                    called = true;
+                }, {once:true});
+                source.dispatchEvent(event);
+                return called && data.getData(format) === expected && data.getData("text/plain") === (text ? "app" : "");
+            }
+            const ok = check(ordinary, "1") && check(inner, "1") && check(host, "") &&
+                check(inner, "", {text:true}) && check(inner, "", {canceled:true}) && check(inner, "", {trusted:false});
+            window.external.sendMessage(ok ? "ready" : "drag fallback failed");
+        };
+    </script>)JS";
     *size = sizeof(page) - 1;
     *type = strdup("text/html");
     return strdup(page);
@@ -20,6 +54,7 @@ static void* Serve(char* url, int* size, char** type)
 
 static void Receive(char* text)
 {
+    if (strcmp(text, "ready")) g_printerr("%s\n", text);
     loaded = !strcmp(text, "ready");
     active->Close();
 }

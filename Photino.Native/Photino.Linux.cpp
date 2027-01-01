@@ -898,8 +898,10 @@ void Photino::Show(bool isAlreadyShown)
 		const auto dragFallback = webkit_user_script_new(R"JS(
 			window.addEventListener("dragstart", event => {
 				const data = event.dataTransfer;
-				if (event.isTrusted && !event.defaultPrevented && data && data.types.length === 0 &&
-					event.target instanceof Element && event.target.draggable) {
+				if (!event.isTrusted || event.defaultPrevented || !data || data.types.length) return;
+				// At window scope, event.target can be the host of a draggable shadow child.
+				const source = event.composedPath?.()[0] ?? event.target;
+				if (source instanceof Element && source.draggable) {
 					data.setData("application/x-photino-drag", "1");
 				}
 			});
