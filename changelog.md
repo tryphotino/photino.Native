@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On macOS, a queued fullscreen reversal no longer interrupts a newer system transition. Fullscreen windows also report `Maximized` as false when the Dock and menu bar are hidden (#182).
+
 - Linux now guards against recursive window event delivery and nested waits on the same window. Invalid WebKit setting strings containing embedded nulls are rejected at startup. Software rendering remains opt-in with `{"hardware-acceleration-policy":"never"}` (#141).
 
 - Windows now releases completed toast notifications and their activation data, and prevents late callbacks during WebView2 shutdown. The message stress test checks host memory and handle growth (#171).

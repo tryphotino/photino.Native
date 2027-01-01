@@ -5,7 +5,7 @@
 // Expose the latest request during animations so a caller can reverse it.
 - (BOOL)fullScreenForWindow:(NSWindow *)window
 {
-    if (_fullScreenTransition)
+    if (_fullScreenPhase != FullScreenPhase::Idle)
         return _requestedFullScreen;
 
     return (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
@@ -17,39 +17,46 @@
         return;
 
     _requestedFullScreen = fullScreen;
-    if (_fullScreenTransition)
+    if (_fullScreenPhase != FullScreenPhase::Idle)
         return;
 
-    _fullScreenTransition = YES;
+    _fullScreenPhase = fullScreen ? FullScreenPhase::Entering : FullScreenPhase::Exiting;
     [window toggleFullScreen:nil];
 }
 
 // A transition can also start from the green button or the system menu.
 - (void)windowWillEnterFullScreen:(NSNotification *)notification
 {
-    if (!_fullScreenTransition)
+    if (_fullScreenPhase != FullScreenPhase::Entering)
         _requestedFullScreen = YES;
-    _fullScreenTransition = YES;
+    _fullScreenPhase = FullScreenPhase::Entering;
 }
 
 - (void)windowWillExitFullScreen:(NSNotification *)notification
 {
-    if (!_fullScreenTransition)
+    if (_fullScreenPhase != FullScreenPhase::Exiting)
         _requestedFullScreen = NO;
-    _fullScreenTransition = YES;
+    _fullScreenPhase = FullScreenPhase::Exiting;
 }
 
-- (void)finishFullScreenTransition:(NSWindow *)window
+- (void)finishFullScreenTransition:(NSWindow *)window entered:(BOOL)entered
 {
-    if (((window.styleMask & NSWindowStyleMaskFullScreen) != 0) == _requestedFullScreen)
+    if (_fullScreenPhase != (entered ? FullScreenPhase::Entering : FullScreenPhase::Exiting))
+        return;
+    if (entered == _requestedFullScreen)
     {
-        _fullScreenTransition = NO;
+        _fullScreenPhase = FullScreenPhase::Idle;
         return;
     }
 
-    // Let AppKit finish the current animation before starting the reverse one.
+    // A system transition can supersede this reversal before the next
+    // main-queue turn, or even queue a newer reversal of its own.
+    _fullScreenPhase = FullScreenPhase::Reversing;
+    const NSUInteger generation = ++_reversalGeneration;
     dispatch_async(dispatch_get_main_queue(), ^{
-        _fullScreenTransition = NO;
+        if (_fullScreenPhase != FullScreenPhase::Reversing || generation != _reversalGeneration)
+            return;
+        _fullScreenPhase = FullScreenPhase::Idle;
         if (window.delegate == self && window.isVisible)
             [self setFullScreen:_requestedFullScreen forWindow:window];
     });
@@ -57,22 +64,24 @@
 
 - (void)windowDidEnterFullScreen:(NSNotification *)notification
 {
-    [self finishFullScreenTransition:notification.object];
+    [self finishFullScreenTransition:notification.object entered:YES];
 }
 
 - (void)windowDidExitFullScreen:(NSNotification *)notification
 {
-    [self finishFullScreenTransition:notification.object];
+    [self finishFullScreenTransition:notification.object entered:NO];
 }
 
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)window
 {
-    _fullScreenTransition = NO;
+    if (_fullScreenPhase == FullScreenPhase::Entering)
+        _fullScreenPhase = FullScreenPhase::Idle;
 }
 
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window
 {
-    _fullScreenTransition = NO;
+    if (_fullScreenPhase == FullScreenPhase::Exiting)
+        _fullScreenPhase = FullScreenPhase::Idle;
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
@@ -105,6 +114,7 @@
 
 - (void)windowWillClose:(NSNotification *)notification
 {
+    _fullScreenPhase = FullScreenPhase::Idle;
     photino->WindowWillClose();
     [(NSWindow *)notification.object setDelegate:nil];
 }

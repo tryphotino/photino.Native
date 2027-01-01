@@ -21,6 +21,12 @@ windows: clean-x64 build-photino-windows
 
 mac-universal: build-photino-mac-universal
 
+.PHONY: test-mac-fullscreen
+test-mac-fullscreen: mac-universal
+	@set -e; scratch=$$(mktemp -d); trap 'rm -f "$$scratch/test"; rmdir "$$scratch"' EXIT; \
+		$(CC) -std=c++20 -framework Cocoa Photino.Test/FullScreen.mac.mm $(DEST_PATH_X64)/$(DEST_FILE).dylib -o "$$scratch/test"; \
+		"$$scratch/test"
+
 linux-x64: install-linux-dependencies
 	$(MAKE) build-photino-linux-x64
 linux-arm64: install-linux-dependencies
