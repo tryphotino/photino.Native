@@ -2,9 +2,12 @@
 #pragma once
 #include "Photino.h"
 
+enum class FullScreenPhase { Idle, Entering, Exiting, Reversing };
+
 @interface WindowDelegate : NSObject <NSWindowDelegate>
 {
-    BOOL _fullScreenTransition;
+    FullScreenPhase _fullScreenPhase;
+    NSUInteger _reversalGeneration;
     BOOL _requestedFullScreen;
 
     @public

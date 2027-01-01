@@ -237,6 +237,7 @@
     <ClInclude Include="Photino.Dialog.h" />
     <ClInclude Include="Photino.Windows.ToastHandler.h" />
     <ClInclude Include="Photino.Windows.DarkMode.h" />
+    <ClInclude Include="Photino.Windows.Dpi.h" />
     <ClInclude Include="Photino.Windows.Installer.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

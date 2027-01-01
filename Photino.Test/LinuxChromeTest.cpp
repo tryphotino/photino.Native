@@ -1,6 +1,7 @@
 #include "../Photino.Native/Photino.Linux.Chrome.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 static void CheckWindow(bool chromeless, bool serverDecorations)
 {
@@ -25,11 +26,13 @@ static void CheckWindow(bool chromeless, bool serverDecorations)
         assert(gtk_style_context_has_class(gtk_widget_get_style_context(widget), "solid-csd"));
     }
 
-    PhotinoChrome::UpdateTransparency(window, chromeless, true);
-    assert(!gtk_window_get_decorated(window));
-    PhotinoChrome::UpdateTransparency(window, chromeless, false);
-    assert(gtk_window_get_decorated(window) == !chromeless);
-    assert(gtk_window_get_titlebar(window) == title);
+    for (bool transparent : { true, false, true, false })
+    {
+        PhotinoChrome::UpdateTransparency(window, transparent);
+        assert(gtk_widget_get_app_paintable(widget) == transparent);
+        assert(gtk_window_get_decorated(window) == !chromeless);
+        assert(gtk_window_get_titlebar(window) == title);
+    }
     gtk_widget_destroy(widget);
 }
 

@@ -10,17 +10,19 @@ class WinToastHandler : public IWinToastHandler
 {
 private:
     HWND _window;
+    std::weak_ptr<std::atomic_bool> _alive;
 
 public:
-    explicit WinToastHandler(HWND window)
-    {
-        this->_window = window;
-    }
+    WinToastHandler(HWND window, const std::shared_ptr<std::atomic_bool>& alive)
+        : _window(window), _alive(alive) {}
 
     void toastActivated() const
     {
+        // WinRT can activate a toast after its original HWND has been recycled.
+        auto alive = _alive.lock();
+        if (!alive || !*alive) return;
         ShowWindow(_window, SW_RESTORE);
-        SetForegroundWindow(_window);
+        if (*alive) SetForegroundWindow(_window);
     }
 
     void toastActivated(int actionIndex) const

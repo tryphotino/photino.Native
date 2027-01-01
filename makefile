@@ -21,6 +21,12 @@ windows: clean-x64 build-photino-windows
 
 mac-universal: build-photino-mac-universal
 
+.PHONY: test-mac-fullscreen
+test-mac-fullscreen: mac-universal
+	@set -e; scratch=$$(mktemp -d); trap 'rm -f "$$scratch/test"; rmdir "$$scratch"' EXIT; \
+		$(CC) -std=c++20 -framework Cocoa Photino.Test/FullScreen.mac.mm $(DEST_PATH_X64)/$(DEST_FILE).dylib -o "$$scratch/test"; \
+		"$$scratch/test"
+
 linux-x64: install-linux-dependencies
 	$(MAKE) build-photino-linux-x64
 linux-arm64: install-linux-dependencies
@@ -59,6 +65,14 @@ test-linux-chrome:
 	@set -e; scratch=$$(mktemp -d); trap 'rm -f "$$scratch/test"; rmdir "$$scratch"' EXIT; \
 		$(CC) -std=c++20 Photino.Test/LinuxChromeTest.cpp -o "$$scratch/test" `pkg-config --cflags --libs gtk+-3.0` -ldl; \
 		"$$scratch/test"
+
+.PHONY: test-linux-startup
+test-linux-startup:
+	@set -e; scratch=$$(mktemp -d); trap 'rm -rf -- "$$scratch"' EXIT; \
+		export XDG_DATA_HOME="$$scratch/data" XDG_CACHE_HOME="$$scratch/cache"; \
+		$(CC) -std=c++20 Photino.Test/LinuxStartupTest.cpp $(SRC)/Photino.Linux.cpp $(SRC)/Photino.Linux.Dialog.cpp $(SRC)/Exports.cpp \
+			-o "$$scratch/test" `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 libnotify x11`; \
+		timeout 60 "$$scratch/test"
 
 .PHONY: test-linux-context
 test-linux-context:

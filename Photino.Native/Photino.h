@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <Windows.h>
+#include <atomic>
 #include <deque>
 #include <wil/com.h>
 #include <wil/resource.h>
@@ -240,12 +241,13 @@ private:
 	COREWEBVIEW2_COLOR _opaqueWebViewColor{255, 255, 255, 255};
 	wil::unique_hicon _smallIcon;
 	wil::unique_hicon _largeIcon;
-	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
+	std::shared_ptr<std::atomic_bool> _alive = std::make_shared<std::atomic_bool>(true);
 	uint64_t _documentId = 0;
 	HRESULT _startupResult = S_OK;
 	wil::com_ptr<ICoreWebView2Environment> _webviewEnvironment;
 	wil::com_ptr<ICoreWebView2> _webviewWindow;
 	wil::com_ptr<ICoreWebView2Controller> _webviewController;
+	HRESULT ReceiveWebMessage(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args);
 	HRESULT HandleWebObjectCall(ICoreWebView2* webview, ICoreWebView2WebMessageReceivedEventArgs* args, const char* source);
 	HRESULT EnsureWebViewIsInstalled();
 	HRESULT InstallWebView2();
@@ -338,6 +340,7 @@ public:
 	void NotifyWebView2WindowMove();
 	void GetNotificationsEnabled(bool* enabled);
 	static std::wstring ToUTF16String(AutoString source);
+	bool _fullScreen = false;
 	int _minWidth;
 	int _minHeight;
 	int _maxWidth;

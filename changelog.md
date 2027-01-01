@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+## 5.0.0-alpha.5
+
+*Alpha preview*
+
+- On Linux, toggling transparency keeps the title bar in place so the menu and content no longer shift. Chromeless windows remain chromeless.
+
+- On Linux, switching a transparent window back to opaque restores GTK background painting behind the menu and title bar.
+
+- On Linux, draggable elements inside open shadow roots now receive the same fallback as other elements when the app supplies no drag data (#152).
+
+- On Windows, moving between displays with different scale factors now preserves logical window sizes more accurately. Updating size limits also corrects one-pixel violations without rounding the other dimension (#153).
+
+- On macOS, a queued fullscreen reversal no longer interrupts a newer system transition. Fullscreen windows also report `Maximized` as false when the Dock and menu bar are hidden (#182).
+
+- Linux now guards against recursive window event delivery and nested waits on the same window. Invalid WebKit setting strings containing embedded nulls are rejected at startup. Software rendering remains opt-in with `{"hardware-acceleration-policy":"never"}` (#141).
+
+- Windows now releases completed toast notifications and their activation data, and prevents late callbacks during WebView2 shutdown. The message stress test checks host memory and handle growth (#171).
+
 ## 5.0.0-alpha.4
 
 *Alpha preview*

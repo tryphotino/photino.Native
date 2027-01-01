@@ -111,6 +111,8 @@ internal static class SmokeTest
 
         const int batches = 1000;
         const int batchSize = 100;
+        const int sampleInterval = 10000;
+        List<(long PrivateBytes, int Handles, uint Gdi, uint User)> samples = [];
         const string page = """
             <script>
             window.external.receiveMessage(message => window.external.sendMessage(message));
@@ -138,10 +140,13 @@ internal static class SmokeTest
                 if (received % batchSize != 0) return;
             }
 
-            if (received % 10000 == 0)
+            if (received % sampleInterval == 0)
             {
                 process.Refresh();
-                Console.WriteLine($"{received} replies, {process.PrivateMemorySize64 / 1024} KiB host private bytes, {GC.GetTotalMemory(false) / 1024} KiB managed.");
+                var gdi = GetGuiResources(process.Handle, 0);
+                var user = GetGuiResources(process.Handle, 1);
+                if (received > 0) samples.Add((process.PrivateMemorySize64, process.HandleCount, gdi, user));
+                Console.WriteLine($"{received} replies, {process.PrivateMemorySize64 / 1024} KiB private, {GC.GetTotalMemory(false) / 1024} KiB managed, {process.HandleCount} handles, {gdi} GDI, {user} USER.");
             }
 
             if (received == batches * batchSize)
@@ -150,14 +155,16 @@ internal static class SmokeTest
                 return;
             }
 
-            Task.Run(() =>
+            var batch = received / batchSize;
+            Task.Run(async () =>
             {
                 try
                 {
-                    if (received == 0) VerifyConcurrentDispatch(window, uiThread);
+                    if (batch == 0) VerifyConcurrentDispatch(window, uiThread);
 
                     for (var i = 0; i < batchSize; i++)
-                        window.SendWebMessage(payload);
+                        if (batch % 2 == 0) window.SendWebMessage(payload);
+                        else await window.SendWebMessageAsync(payload);
                 }
                 catch (Exception ex)
                 {
@@ -169,7 +176,48 @@ internal static class SmokeTest
 
         window.LoadRawString(page).WaitForClose();
         if (received != batches * batchSize) throw new InvalidOperationException("Incomplete message round trip.");
+        if (samples.Count != batches * batchSize / sampleInterval) throw new InvalidOperationException("Missing resource measurements.");
+
+        // Compare three early and three late samples after startup. One transient spike should not fail the test.
+        static long Median(IEnumerable<long> values) => values.Order().ElementAt(1);
+
+        void CheckGrowth(string resource, Func<(long PrivateBytes, int Handles, uint Gdi, uint User), long> select, long limit)
+        {
+            var early = Median(samples.Take(3).Select(select));
+            var late = Median(samples.TakeLast(3).Select(select));
+            if (late - early > limit) throw new InvalidOperationException($"Excessive {resource} growth from {early} to {late} (limit {limit}).");
+        }
+
+        CheckGrowth("host private bytes", s => s.PrivateBytes, 32L * 1024 * 1024);
+        CheckGrowth("process handles", s => s.Handles, 64);
+        CheckGrowth("GDI objects", s => s.Gdi, 16);
+        CheckGrowth("USER objects", s => s.User, 16);
+        VerifyCloseDuringResize();
         Console.WriteLine("Windows message stress test passed.");
+    }
+
+    private static void VerifyCloseDuringResize()
+    {
+        const uint wmSize = 0x0005;
+        const uint wmClose = 0x0010;
+        var window = new PhotinoWindow().SetNotificationsEnabled(false).SetTemporaryFilesPath(SmokeProfile);
+        var closing = false;
+        var lateRestore = false;
+        window.WindowCreated += (_, _) =>
+        {
+            var hwnd = window.WindowHandle;
+            window.WindowRestored += (_, _) => lateRestore |= closing;
+            window.WindowSizeChanged += (_, _) =>
+            {
+                if (closing) return;
+                closing = true;
+                SendWindowMessage(hwnd, wmClose, IntPtr.Zero, IntPtr.Zero);
+            };
+            SendWindowMessage(hwnd, wmSize, IntPtr.Zero, IntPtr.Zero);
+        };
+
+        window.LoadRawString("<p>Close during resize</p>").WaitForClose();
+        if (!closing || lateRestore) throw new InvalidOperationException("Unexpected callback sequence when closing during resize.");
     }
 
     private static void VerifyConcurrentDispatch(PhotinoWindow window, int uiThread)
@@ -207,7 +255,7 @@ internal static class SmokeTest
     private static extern uint GetGuiResources(IntPtr process, uint flags);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
-    private static extern IntPtr ReadIcon(IntPtr window, uint message, IntPtr kind, IntPtr unused);
+    private static extern IntPtr SendWindowMessage(IntPtr window, uint message, IntPtr kind, IntPtr unused);
 
     private static bool VerifyIconOwnership(PhotinoWindow window)
     {
@@ -221,16 +269,30 @@ internal static class SmokeTest
 
         for (var index = 0; index < 100; index++)
         {
-            var small = ReadIcon(handle, getIcon, IntPtr.Zero, IntPtr.Zero);
-            var large = ReadIcon(handle, getIcon, new IntPtr(1), IntPtr.Zero);
+            var small = SendWindowMessage(handle, getIcon, IntPtr.Zero, IntPtr.Zero);
+            var large = SendWindowMessage(handle, getIcon, new IntPtr(1), IntPtr.Zero);
             window.SetIconFile(index % 2 == 0 ? second : first);
             if (small == IntPtr.Zero || large == IntPtr.Zero) return false;
-            if (small == ReadIcon(handle, getIcon, IntPtr.Zero, IntPtr.Zero) || large == ReadIcon(handle, getIcon, new IntPtr(1), IntPtr.Zero)) return false;
+            if (small == SendWindowMessage(handle, getIcon, IntPtr.Zero, IntPtr.Zero) || large == SendWindowMessage(handle, getIcon, new IntPtr(1), IntPtr.Zero)) return false;
         }
 
         var after = GetGuiResources(new IntPtr(-1), userObjects);
         Console.WriteLine($"USER objects across 100 icon changes {before} -> {after}");
         return before > 0 && after > 0 && after <= before + 4;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr QueryScaledSize(IntPtr window, uint message, IntPtr dpi, [In, Out] int[] dimensions);
+
+    private static bool VerifyDpiTransition(PhotinoWindow window)
+    {
+        const uint wmGetDpiScaledSize = 0x02E4;
+        var dpi = (int)window.ScreenDpi;
+        var target = dpi == 192 ? 144 : 192;
+        var pending = new[] { (601 * dpi + 48) / 96, (501 * dpi + 48) / 96 };
+        return QueryScaledSize(window.WindowHandle, wmGetDpiScaledSize, new IntPtr(target), pending) != IntPtr.Zero
+            && pending[0] == 640 * target / 96 && pending[1] == 460 * target / 96
+            && HasWindowSize(window, 680, 460);
     }
 
     private static bool HasWindowSize(PhotinoWindow window, int width, int height)
@@ -485,6 +547,7 @@ internal static class SmokeTest
                     sizingVerified &= HasWindowSize(window, 640, 420);
                     window.SetMaxSize(680, 460).SetSize(800, 600);
                     sizingVerified &= HasWindowSize(window, 680, 460);
+                    sizingVerified &= VerifyDpiTransition(window);
                 }
                 VerifyWindowIntegration(window);
                 if (!window.SendWebMessageAsync(message).IsCompletedSuccessfully) throw new InvalidOperationException("Owner-thread send did not complete.");
@@ -557,6 +620,7 @@ internal static class SmokeTest
         VerifyWebObjects(scheme);
         VerifyBrowserProfiles(scheme);
         VerifyStartupFailure();
+        if (OperatingSystem.IsLinux()) VerifyLinuxSoftwareRendering();
         VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
         {
@@ -572,6 +636,27 @@ internal static class SmokeTest
             finally { new PhotinoWindow().Win32SetWebView2Path(string.Empty); }
         }
         Console.WriteLine("Photino desktop smoke test passed.");
+    }
+
+    private static void VerifyLinuxSoftwareRendering()
+    {
+        var window = new PhotinoWindow().SetNotificationsEnabled(false)
+            .SetBrowserControlInitParameters("""{"hardware-acceleration-policy":"never"}""");
+        window.RegisterCustomSchemeHandler("app", (object _, string _, string _, out string type) =>
+        {
+            type = "text/html";
+            return new MemoryStream("<script>window.onload=()=>window.external.sendMessage('loaded')</script>"u8.ToArray());
+        });
+
+        var loaded = false;
+        window.WebMessageReceived += (_, message) =>
+        {
+            loaded = message == "loaded";
+            window.Close();
+        };
+
+        window.Load(new Uri("app://localhost/")).WaitForClose();
+        if (!loaded) throw new InvalidOperationException("WebKit did not load the custom scheme with software rendering requested.");
     }
 
     private static void VerifyStartupFailure()

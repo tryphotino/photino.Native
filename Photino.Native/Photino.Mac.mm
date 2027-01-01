@@ -600,7 +600,9 @@ void Photino::GetFullScreen(bool* fullScreen)
 
 void Photino::GetMaximized(bool* isMaximized)
 {
-    *isMaximized = NSEqualRects([_window frame], [[_window screen] visibleFrame]);
+    // The visible frame can equal the entire display when the Dock and menu bar hide.
+    *isMaximized = !(_window.styleMask & NSWindowStyleMaskFullScreen) &&
+        NSEqualRects([_window frame], [[_window screen] visibleFrame]);
 }
 
 void Photino::GetMinimized(bool* isMinimized)
