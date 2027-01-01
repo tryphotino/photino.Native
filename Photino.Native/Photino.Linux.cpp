@@ -673,6 +673,20 @@ void Photino::SetZoom(int zoom)
 	webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(_webview), newZoom);
 }
 
+uint32_t Photino::QueryCapabilities(Photino* window)
+{
+    using namespace PhotinoFeatures;
+    auto flags = Common | Profiles | NativeScrolling | RuntimeSchemes;
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    flags |= WebObjects;
+#endif
+    if (!window) return flags | RuntimeTransparency;
+    auto screen = gtk_widget_get_screen(window->_window);
+    if (screen && gdk_screen_is_composited(screen) && gdk_screen_get_rgba_visual(screen))
+        flags |= RuntimeTransparency;
+    return flags;
+}
+
 void Photino::SetTransparentEnabled(bool enabled)
 {
 	if (!_webview) return;

@@ -849,6 +849,24 @@ void Photino::SendWebMessage(AutoString message)
 }
 
 
+uint32_t Photino::QueryCapabilities(Photino* window)
+{
+    using namespace PhotinoFeatures;
+    auto flags = Common | Profiles | NativeScrolling | WebObjects;
+    BOOL composed = FALSE;
+    if (SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed &&
+        (!window || (window->_webviewController && window->_webviewController.try_query<ICoreWebView2Controller2>())))
+        flags |= RuntimeTransparency;
+
+    if (!window) return flags | AutoFill;
+    if (!window->_webviewWindow) return flags;
+    auto view = window->_webviewWindow.try_query<ICoreWebView2_15>();
+    wil::com_ptr<ICoreWebView2Profile> profile;
+    if (view && SUCCEEDED(view->get_Profile(&profile)) && profile && profile.try_query<ICoreWebView2Profile2>())
+        flags |= AutoFill;
+    return flags;
+}
+
 void Photino::SetTransparentEnabled(bool enabled)
 {
 	if (!_webviewController) {

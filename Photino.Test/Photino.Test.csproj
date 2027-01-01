@@ -33,6 +33,7 @@
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebMessageReceivedEventArgs.cs" Link="PhotinoWebMessageReceivedEventArgs.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoWebObject.cs" Link="PhotinoWebObject.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoDialogEnums.cs" Link="PhotinoDialogEnums.cs" />
+    <Compile Include="..\..\photino.NET\Photino.NET\PhotinoCapabilities.cs" Link="PhotinoCapabilities.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoDllImports.cs" Link="PhotinoDllImports.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoMenu.cs" Link="PhotinoMenu.cs" />
     <Compile Include="..\..\photino.NET\Photino.NET\PhotinoMonitorStruct.cs" Link="PhotinoMonitorStruct.cs" />

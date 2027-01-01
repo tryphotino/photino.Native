@@ -237,6 +237,19 @@ internal static class SmokeTest
 
     private static void VerifyWindowIntegration(PhotinoWindow window)
     {
+        var features = window.Capabilities;
+        if (!features.SupportsNativeWindowHandle || !features.SupportsDisplayScaleFactor || !features.SupportsUserZoomControl ||
+            !features.SupportsMenus || !features.SupportsNotificationControl || !features.SupportsWindowFocus || !features.SupportsMediaAutoplayControl ||
+            !features.SupportsWebObjects || !features.SupportsSmoothScrollingControl)
+            throw new InvalidOperationException("Missing live window capabilities.");
+
+        if (features.SupportsBrowserProfiles != PhotinoWindow.SupportsBrowserProfiles ||
+            features.SupportsBrowserAutoFillClearing != OperatingSystem.IsWindows() ||
+            features.SupportsRuntimeCustomSchemes != OperatingSystem.IsLinux() ||
+            features.SupportsApplicationIcon != OperatingSystem.IsMacOS() ||
+            features.SmoothScrollingSupport != (OperatingSystem.IsMacOS() ? PhotinoSmoothScrollingSupport.CssOnly : PhotinoSmoothScrollingSupport.Native))
+            throw new InvalidOperationException("Incorrect platform capabilities.");
+
         var handle = window.NativeWindowHandle;
         var scale = window.DisplayScaleFactor;
         if (handle == IntPtr.Zero || !double.IsFinite(scale) || scale <= 0)
@@ -254,6 +267,7 @@ internal static class SmokeTest
         }
 
         if (OperatingSystem.IsLinux()) return;
+        if (!features.SupportsRuntimeTransparency) throw new InvalidOperationException("Expected runtime transparency support.");
         if (window.Transparent) throw new InvalidOperationException("Window should start opaque.");
         for (var i = 0; i < 3; i++)
         {
@@ -295,6 +309,10 @@ internal static class SmokeTest
             window.SetHeight(360).SetWidth(520);
             window.RegisterSizeChangedHandler((_, size) => lastSize = size);
         }
+
+        if (!window.Capabilities.SupportsUserZoomControl || !window.Capabilities.SupportsNotificationControl ||
+            !window.Capabilities.SupportsNativeWindowHandle || window.Capabilities.SupportsBrowserProfiles != PhotinoWindow.SupportsBrowserProfiles)
+            throw new InvalidOperationException("Startup capabilities depend on enabled settings or window creation.");
 
         var title = "Photino window title longer than thirty-one characters ✓ — 日本語";
         window.SetTitle(title);
@@ -681,6 +699,13 @@ internal static class SmokeTest
             {
                 closed.SetTitle("Closed");
                 throw new InvalidOperationException("Closed window accepted configuration.");
+            }
+            catch (ObjectDisposedException) { }
+
+            try
+            {
+                _ = closed.Capabilities;
+                throw new InvalidOperationException("Closed window returned live capabilities.");
             }
             catch (ObjectDisposedException) { }
 

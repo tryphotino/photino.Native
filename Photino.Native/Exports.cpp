@@ -389,6 +389,12 @@ extern "C"
 		instance->GetResizable(resizable);
 	}
 
+	// Null requests backend support before creation. A live window refines runtime-dependent features.
+	EXPORTED uint32_t Photino_GetCapabilities_v1(Photino* instance)
+	{
+		return Photino::QueryCapabilities(instance);
+	}
+
 	EXPORTED void* Photino_NativeWindowHandle_v1(Photino* instance)
 	{
 		return instance ? instance->NativeWindowHandle() : nullptr;

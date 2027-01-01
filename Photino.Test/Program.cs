@@ -406,7 +406,10 @@ namespace Photino.NET
             }
             else if (string.Compare(message, "clearbrowserautofill", true) == 0)
             {
-                currentWindow.ClearBrowserAutoFill();
+                if (currentWindow.Capabilities.SupportsBrowserAutoFillClearing)
+                    currentWindow.ClearBrowserAutoFill();
+                else
+                    Log(sender, "Selective browser autofill clearing is unavailable.");
             }
             else if (string.Compare(message, "minimize", true) == 0)
             {
@@ -444,6 +447,12 @@ namespace Photino.NET
             }
             else if (string.Compare(message, "settransparent", true) == 0)
             {
+                if (!currentWindow.Capabilities.SupportsRuntimeTransparency)
+                {
+                    Log(sender, "Runtime transparency is unavailable.");
+                    return;
+                }
+
                 var t = currentWindow.Transparent;
                 Log(sender, $"Transparent: {t}");
                 currentWindow.SetTransparent(!t);
@@ -697,6 +706,13 @@ namespace Photino.NET
             sb.AppendLine();
             sb.AppendLine($"Resizable: {currentWindow.Resizable}");
             sb.AppendLine($"Screen DPI: {currentWindow.ScreenDpi}");
+            var capabilities = currentWindow.Capabilities;
+            if (capabilities.SupportsDisplayScaleFactor) sb.AppendLine($"Display scale: {currentWindow.DisplayScaleFactor:P0}");
+            sb.AppendLine($"Runtime transparency supported: {capabilities.SupportsRuntimeTransparency}");
+            sb.AppendLine($"User zoom control supported: {capabilities.SupportsUserZoomControl}");
+            sb.AppendLine($"Smooth scrolling support: {capabilities.SmoothScrollingSupport}");
+            sb.AppendLine($"Named profiles supported: {capabilities.SupportsBrowserProfiles}");
+            sb.AppendLine($"Selective autofill clearing supported: {capabilities.SupportsBrowserAutoFillClearing}");
             sb.AppendLine($"Topmost: {currentWindow.Topmost}");
             sb.AppendLine($"Maximized: {currentWindow.Maximized}");
             sb.AppendLine($"Minimized: {currentWindow.Minimized}");

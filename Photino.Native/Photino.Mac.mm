@@ -768,6 +768,24 @@ void Photino::SetDevToolsEnabled(bool enabled)
     SetPreference(@"developerExtrasEnabled", enabled ? @YES : @NO);
 }
 
+uint32_t Photino::QueryCapabilities(Photino* window)
+{
+    using namespace PhotinoFeatures;
+    auto flags = Common | ApplicationIcon | CssScrolling;
+    if (@available(macOS 11.0, *)) flags |= WebObjects;
+    if (@available(macOS 14.0, *)) flags |= Profiles;
+    if (!window) return flags | RuntimeTransparency;
+    @autoreleasepool {
+        @try {
+            if ([window->_webview valueForKey:@"drawsBackground"] != nil)
+                flags |= RuntimeTransparency;
+        } @catch (NSException *exception) {
+            // This WebKit build does not expose background drawing.
+        }
+    }
+    return flags;
+}
+
 void Photino::SetTransparentEnabled(bool enabled)
 {
     if (!_webview || !_window || enabled == _transparentEnabled) return;

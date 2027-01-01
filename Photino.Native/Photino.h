@@ -136,6 +136,27 @@ struct WindowDispatch {
 };
 #endif
 
+// Published bit positions for Photino_GetCapabilities_v1. Append new bits, never reuse them.
+namespace PhotinoFeatures
+{
+    constexpr uint32_t RuntimeTransparency = 1u << 0;
+    constexpr uint32_t UserZoom = 1u << 1;
+    constexpr uint32_t AutoFill = 1u << 2;
+    constexpr uint32_t WebObjects = 1u << 3;
+    constexpr uint32_t Profiles = 1u << 4;
+    constexpr uint32_t ApplicationIcon = 1u << 5;
+    constexpr uint32_t RuntimeSchemes = 1u << 6;
+    constexpr uint32_t NativeScrolling = 1u << 7;
+    constexpr uint32_t CssScrolling = 1u << 8;
+    constexpr uint32_t NativeHandle = 1u << 9;
+    constexpr uint32_t DisplayScale = 1u << 10;
+    constexpr uint32_t Menus = 1u << 11;
+    constexpr uint32_t Autoplay = 1u << 12;
+    constexpr uint32_t Notifications = 1u << 13;
+    constexpr uint32_t WindowFocus = 1u << 14;
+    constexpr uint32_t Common = UserZoom | NativeHandle | DisplayScale | Menus | Autoplay | Notifications | WindowFocus;
+}
+
 class Photino
 {
 private:
@@ -247,6 +268,7 @@ public:
 #ifndef _WIN32
     WindowDispatch dispatch;
 #endif
+	static uint32_t QueryCapabilities(Photino* window);
 	void SetWebObjectHandler(WebObjectCallback handler) { _webObjectCallback = handler; }
 	std::string CallWebObject(const char* source, const char* request);
 	bool _contextMenuEnabled;
