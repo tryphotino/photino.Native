@@ -33,8 +33,9 @@ namespace PhotinoChrome
         gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(window)), "solid-csd");
     }
 
-    inline void UpdateTransparency(GtkWindow* window, bool chromeless, bool transparent)
+    inline void UpdateTransparency(GtkWindow* window, bool transparent)
     {
-        gtk_window_set_decorated(window, !chromeless && !transparent);
+        // Changing decorations would move the menu and content into the title bar's space.
+        gtk_widget_set_app_paintable(GTK_WIDGET(window), transparent);
     }
 }

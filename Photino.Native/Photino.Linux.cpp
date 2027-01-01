@@ -719,15 +719,12 @@ void Photino::SetTransparentEnabled(bool enabled)
 	if (!_webview) return;
 	_transparentEnabled = enabled;
 
-	PhotinoChrome::UpdateTransparency(GTK_WINDOW(_window), _chromeless, enabled);
-
 	GdkScreen* screen = gtk_window_get_screen(GTK_WINDOW(_window));
 	GdkVisual* rgba_visual = gdk_screen_get_rgba_visual(screen);
 	if (rgba_visual)
 	{
 		gtk_widget_set_visual(GTK_WIDGET(_window), rgba_visual);
-		// Restore GTK's theme background behind the menu and decorations when opaque.
-		gtk_widget_set_app_paintable(GTK_WIDGET(_window), enabled);
+		PhotinoChrome::UpdateTransparency(GTK_WINDOW(_window), enabled);
 
 		GdkRGBA color;
 		webkit_web_view_get_background_color(WEBKIT_WEB_VIEW(_webview), &color);

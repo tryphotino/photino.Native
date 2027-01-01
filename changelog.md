@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Linux, toggling transparency keeps the title bar in place so the menu and content no longer shift. Chromeless windows remain chromeless.
+
 - On Linux, switching a transparent window back to opaque restores GTK background painting behind the menu and title bar.
 
 - On Linux, draggable elements inside open shadow roots now receive the same fallback as other elements when the app supplies no drag data (#152).

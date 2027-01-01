@@ -133,7 +133,7 @@ int main(int argc, char** argv)
             {
                 window.SetTransparentEnabled(transparent);
                 assert(gtk_widget_get_app_paintable(window._window) == transparent);
-                assert(gtk_window_get_decorated(GTK_WINDOW(window._window)) == !transparent);
+                assert(gtk_window_get_decorated(GTK_WINDOW(window._window)));
                 GdkRGBA background;
                 webkit_web_view_get_background_color(view, &background);
                 assert(background.alpha == (transparent ? 0.0 : 1.0));
