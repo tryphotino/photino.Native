@@ -2,7 +2,7 @@
 
 ## 5.0.0-alpha.4
 
-*Unreleased*
+*Alpha preview*
 
 - Photino.Test now lets you compare browser dialogs with C# responses and see the values returned to JavaScript.
 - Added opt-in JavaScript alert, confirm and prompt callbacks on Windows, Linux and macOS through a versioned export (#180). Existing windows keep their default dialogs.
