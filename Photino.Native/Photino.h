@@ -199,7 +199,7 @@ private:
 	bool ToWide(PhotinoInitParams* params);
 	
 #elif __linux__
-	// GtkWidget* _window;
+	std::string _profileKey;
 	GtkWidget *_webview = nullptr;
 	bool _ownsNotificationRef = false;
 	GdkGeometry _hints{};
@@ -208,7 +208,7 @@ private:
 	void AddCustomSchemeHandlers();
 	bool _isFullScreen;
 #elif __APPLE__
-	void InitializeMac(PhotinoInitParams* initParams);
+	void InitializeMac(PhotinoInitParams* initParams, const char* profileKey);
 	NSWindow *_window = nil;
 	NSColor *_opaqueBackground = nil;
 	BOOL _originalOpaque = YES;
@@ -289,6 +289,9 @@ public:
 #endif
 
 	Photino(PhotinoInitParams *initParams);
+#ifndef _WIN32
+	Photino(PhotinoInitParams* initParams, const char* profileKey);
+#endif
 	~Photino();
 
 	PhotinoDialog *GetDialog() const { return _dialog; };

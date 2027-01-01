@@ -37,6 +37,26 @@ int main(int argc, char** argv)
 {
     TestZoomInput();
     gtk_init(&argc, &argv);
+    const std::string key(64, 'A');
+    auto profile = PhotinoProfileContext(key, false);
+    auto same = PhotinoProfileContext(key, false);
+    auto other = PhotinoProfileContext(std::string(64, 'B'), false);
+    auto optOut = PhotinoProfileContext(key, true);
+    assert(profile == same && profile != other && profile != optOut);
+    auto manager = webkit_web_context_get_website_data_manager(profile);
+    auto otherManager = webkit_web_context_get_website_data_manager(other);
+    auto relaxedManager = webkit_web_context_get_website_data_manager(optOut);
+    assert(webkit_website_data_manager_get_tls_errors_policy(manager) == WEBKIT_TLS_ERRORS_POLICY_FAIL);
+    assert(webkit_website_data_manager_get_tls_errors_policy(relaxedManager) == WEBKIT_TLS_ERRORS_POLICY_IGNORE);
+    std::string directory = webkit_website_data_manager_get_base_data_directory(manager);
+    assert(directory != webkit_website_data_manager_get_base_data_directory(otherManager));
+    assert(directory != webkit_website_data_manager_get_base_data_directory(relaxedManager));
+    assert(std::string(webkit_website_data_manager_get_base_cache_directory(manager)) != webkit_website_data_manager_get_base_cache_directory(otherManager));
+    g_object_unref(same);
+    g_object_unref(other);
+    g_object_unref(optOut);
+    g_object_unref(profile);
+
     auto strict = PhotinoWebContext(false);
     assert(strict == webkit_web_context_get_default());
     auto first = webkit_web_context_get_website_data_manager(strict);

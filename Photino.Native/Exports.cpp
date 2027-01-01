@@ -2,6 +2,7 @@
 #include <exception>
 #include "Photino.Dialog.h"
 #include "Photino.h"
+#include <cstring>
 
 #ifdef _WIN32
 #define EXPORTED __declspec(dllexport)
@@ -225,7 +226,7 @@ extern "C"
 	}
 #endif
 
-	EXPORTED Photino* Photino_ctor(PhotinoInitParams* initParams)
+	static Photino* CreatePhotinoWindow(PhotinoInitParams* initParams, const char* profileKey)
 	{
 		startupError[0] = '\0';
 		if (!initParams || initParams->Size != sizeof(PhotinoInitParams))
@@ -233,8 +234,10 @@ extern "C"
 		else if ((!initParams->StartUrl || !*initParams->StartUrl) && (!initParams->StartString || !*initParams->StartString))
 			std::snprintf(startupError, sizeof startupError, "Specify a non-empty start URL or HTML document.");
 		else try {
+#ifndef _WIN32
+			auto instance = new Photino(initParams, profileKey);
+#else
 			auto instance = new Photino(initParams);
-#ifdef _WIN32
 			if (FAILED(instance->StartupResult())) {
 				auto error = instance->StartupResult();
 				delete instance;
@@ -254,6 +257,22 @@ extern "C"
 #endif
 		return nullptr;
 	}
+
+	EXPORTED Photino* Photino_ctor(PhotinoInitParams* initParams)
+	{
+		return CreatePhotinoWindow(initParams, nullptr);
+	}
+
+#ifndef _WIN32
+	EXPORTED Photino* Photino_ctor_profile_v1(PhotinoInitParams* initParams, const char* profileKey)
+	{
+		if (!profileKey || std::strlen(profileKey) != 64 || std::strspn(profileKey, "0123456789ABCDEF") != 64) {
+			std::snprintf(startupError, sizeof startupError, "Invalid browser profile key.");
+			return nullptr;
+		}
+		return CreatePhotinoWindow(initParams, profileKey);
+	}
+#endif
 
 	EXPORTED void Photino_dtor(Photino* instance)
 	{

@@ -2,6 +2,9 @@
 
 ## 5.0.0-alpha.3
 
+- Added opt-in persistent WebKit profiles using separate Linux data and cache directories and macOS 14+ named website data stores. The original constructor and default stores remain available.
+- Disabling smooth scrolling on macOS now applies a CSS scroll behavior override without changing system preferences or native trackpad momentum.
+
 - Added native window and display scale access on all desktop platforms, runtime Windows and macOS transparency, and an optional application-wide Dock icon on macOS. Existing window icon behavior is unchanged.
 
 - Linux and macOS honor user zoom settings at startup and at runtime. Programmatic zoom remains available.

@@ -56,7 +56,8 @@ install-linux-dependencies:
 # Run in a desktop session with the same WebKit dependencies as the Linux build.
 .PHONY: test-linux-context
 test-linux-context:
-	@set -e; binary=$$(mktemp); trap 'rm -f "$$binary"' EXIT; \
+	@set -e; scratch=$$(mktemp -d); trap 'rm -rf -- "$$scratch"' EXIT; \
+		binary="$$scratch/test"; export XDG_DATA_HOME="$$scratch/data" XDG_CACHE_HOME="$$scratch/cache"; \
 		$(CC) -std=c++20 Photino.Test/LinuxContextTest.cpp -o "$$binary" `pkg-config --cflags --libs webkit2gtk-4.1`; \
 		"$$binary"
 

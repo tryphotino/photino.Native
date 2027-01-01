@@ -443,6 +443,7 @@ internal static class SmokeTest
         if (!received || !legacyReceived || frameAccepted || !navigationVerified || staleDelivery || (OperatingSystem.IsWindows() && initialDocument == 0))
             throw new InvalidOperationException("The WebView message or native window title did not round trip.");
         VerifyWebObjects(scheme);
+        VerifyBrowserProfiles(scheme);
         VerifyStartupFailure();
         VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
@@ -478,6 +479,73 @@ internal static class SmokeTest
         catch (ApplicationException ex) when (OperatingSystem.IsWindows() ? ex.InnerException is ArgumentException : ex.InnerException?.Message.Contains("JSON object") == true)
         {
             // The next test must be able to open a fresh root window in this process.
+        }
+    }
+
+    private static void VerifyBrowserProfiles(string scheme)
+    {
+        if (!PhotinoWindow.SupportsBrowserProfiles)
+        {
+            if (OperatingSystem.IsMacOS() && !OperatingSystem.IsMacOSVersionAtLeast(14)) return;
+            throw new InvalidOperationException("Missing native profile support.");
+        }
+
+        var token = Guid.NewGuid().ToString("N");
+        var prefix = $"Photino.Test.{RuntimeInformation.ProcessArchitecture}.";
+        foreach (var (profile, action, expected) in new[] { ("A", "write", token), ("B", "read", "missing"), ("A", "remove", token) })
+        {
+            string response = null;
+            var window = new PhotinoWindow().SetNotificationsEnabled(false).SetBrowserProfile(prefix + profile).SetSmoothScrollingEnabled(false);
+            window.WindowCreated += (_, _) =>
+            {
+                if (window.SmoothScrollingEnabled) throw new InvalidOperationException("Smooth scrolling remained enabled.");
+                if (!OperatingSystem.IsWindows())
+                {
+                    var cleared = window.TryClearBrowserAutoFillAsync();
+                    if (!cleared.IsCompletedSuccessfully || cleared.Result)
+                        throw new InvalidOperationException("WebKit incorrectly claimed selective autofill clearing.");
+                }
+
+                try
+                {
+                    window.SetBrowserProfile("late-profile");
+                }
+                catch (InvalidOperationException)
+                {
+                    return;
+                }
+
+                throw new InvalidOperationException("Profile selection succeeded after startup.");
+            };
+            var html = $$"""
+                <style>html { scroll-behavior: smooth }</style>
+                <script>
+                window.onload = () => {
+                    try {
+                        const key = "{{token}}";
+                        if ("{{action}}" === "write") localStorage.setItem(key, key);
+                        const result = localStorage.getItem(key) || "missing";
+                        if ("{{action}}" === "remove") localStorage.removeItem(key);
+                        const css = getComputedStyle(document.documentElement).scrollBehavior;
+                        window.external.sendMessage(result + ":" + css);
+                    } catch (error) { window.external.sendMessage(String(error)); }
+                };
+                </script>
+                """;
+            window.RegisterCustomSchemeHandler(scheme, (object _, string _, string _, out string type) =>
+            {
+                type = "text/html";
+                return new MemoryStream(Encoding.UTF8.GetBytes(html));
+            });
+            window.WebMessageReceived += (_, message) =>
+            {
+                response = message;
+                window.Close();
+            };
+            window.Load(new Uri($"{scheme}://localhost/profile.html")).WaitForClose();
+            if (response?.StartsWith(expected + ":", StringComparison.Ordinal) != true ||
+                (OperatingSystem.IsMacOS() && response != expected + ":auto"))
+                throw new InvalidOperationException($"Profile {profile} {action} failed with {response}.");
         }
     }
 
@@ -543,6 +611,12 @@ internal static class SmokeTest
 
     private static string SmokeProfile => OperatingSystem.IsWindows() ? Path.Combine(AppContext.BaseDirectory, "Smoke.WebView2") : null;
 
+    private static async Task VerifySelectiveClear(PhotinoWindow window)
+    {
+        if (!PhotinoWindow.SupportsBrowserAutoFillClearing || !await window.TryClearBrowserAutoFillAsync())
+            throw new InvalidOperationException("WebView2 autofill clearing unavailable.");
+    }
+
     private static void VerifyAutoFillCompletion()
     {
         var window = new PhotinoWindow().SetNotificationsEnabled(false)
@@ -550,7 +624,7 @@ internal static class SmokeTest
         Task clear = null;
         window.WebMessageReceived += (_, _) =>
         {
-            clear = window.ClearBrowserAutoFillAsync();
+            clear = VerifySelectiveClear(window);
             _ = clear.ContinueWith(_ => window.Close(), TaskScheduler.Default);
         };
         window.LoadRawString("<script>window.onload=()=>window.external.sendMessage('ready')</script>").WaitForClose();

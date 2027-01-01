@@ -143,6 +143,7 @@ namespace Photino.NET
                 //.SetWebSecurityEnabled(true)
                 //.SetJavascriptClipboardAccessEnabled(true)
                 //.SetMediaStreamEnabled(true)
+                //.SetBrowserProfile("MyApplication")  // Opt into a persistent, separate profile.
                 //.SetSmoothScrollingEnabled(true)
                 //.SetTemporaryFilesPath(@"C:\Temp")
                 //.SetIgnoreCertificateErrorsEnabled(false)

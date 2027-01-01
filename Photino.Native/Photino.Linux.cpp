@@ -107,8 +107,11 @@ gboolean on_webview_context_menu(WebKitWebView *web_view,
 								 gpointer user_data);
 gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest *request, gpointer user_data);
 
-Photino::Photino(PhotinoInitParams *initParams) : Photino()
+Photino::Photino(PhotinoInitParams* initParams) : Photino(initParams, nullptr) {}
+
+Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photino()
 {
+	if (profileKey) _profileKey = profileKey;
 	// It makes xlib thread safe.
 	// Needed for get_position.
 	XInitThreads();
@@ -353,7 +356,7 @@ void Photino::Center()
 
 void Photino::ClearBrowserAutoFill()
 {
-	// TODO
+	// WebKitGTK has no selective autofill data type. Preserve the legacy no-op.
 }
 
 void Photino::Focus()
@@ -797,8 +800,10 @@ void Photino::Show(bool isAlreadyShown)
 {
 	if (!_webview)
 	{
+		std::unique_ptr<WebKitWebContext, decltype(&g_object_unref)> profile(
+			_profileKey.empty() ? nullptr : PhotinoProfileContext(_profileKey, _ignoreCertificateErrorsEnabled), g_object_unref);
+		auto context = profile ? profile.get() : PhotinoWebContext(_ignoreCertificateErrorsEnabled);
 		WebKitSettings* settings = create_webkit_settings();
-		auto context = PhotinoWebContext(_ignoreCertificateErrorsEnabled);
 		WebKitUserContentManager *contentManager = webkit_user_content_manager_new();
 		struct sigaction old_action{};
 		const bool restoreSignal = sigaction(SIGCHLD, nullptr, &old_action) == 0;

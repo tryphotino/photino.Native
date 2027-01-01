@@ -223,20 +223,22 @@ void Photino::Register()
     }
 }
 
-Photino::Photino(PhotinoInitParams* initParams) : Photino()
+Photino::Photino(PhotinoInitParams* initParams) : Photino(initParams, nullptr) {}
+
+Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photino()
 {
     if (![NSThread isMainThread]) throw std::runtime_error("Create AppKit windows on the main thread.");
     @autoreleasepool {
         @try {
             Register();
-            InitializeMac(initParams);
+            InitializeMac(initParams, profileKey);
         } @catch (NSException *exception) {
             throw std::runtime_error(exception.reason.UTF8String ?: "AppKit window initialization failed.");
         }
     }
 }
 
-void Photino::InitializeMac(PhotinoInitParams* initParams)
+void Photino::InitializeMac(PhotinoInitParams* initParams, const char* profileKey)
 {
 	_windowTitle = initParams->Title ? initParams->Title : "";
 	_startUrl = initParams->StartUrl ? initParams->StartUrl : "";
@@ -246,6 +248,7 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
 	_contextMenuEnabled = initParams->ContextMenuEnabled;
     _zoomEnabled = initParams->ZoomEnabled;
     _mediaAutoplayEnabled = initParams->MediaAutoplayEnabled;
+    _smoothScrollingEnabled = initParams->SmoothScrollingEnabled;
     _notificationsEnabled = initParams->NotificationsEnabled;
 	_devToolsEnabled = initParams->DevToolsEnabled;
     _fileSystemAccessEnabled = initParams->FileSystemAccessEnabled;
@@ -359,6 +362,19 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
   
     // Create WebView Configuration
     _webviewConfiguration = [[WKWebViewConfiguration alloc] init];
+    if (profileKey) {
+        if (@available(macOS 14.0, *)) {
+            std::string uuid(profileKey, 32);
+            for (auto offset : {20, 16, 12, 8}) uuid.insert(offset, "-");
+            NSUUID* identifier = [[[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:uuid.c_str()]] autorelease];
+            if (!identifier) throw std::invalid_argument("Invalid browser profile identifier.");
+            WKWebsiteDataStore* store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+            if (!store) throw std::runtime_error("Cannot open the requested WebKit profile.");
+            _webviewConfiguration.websiteDataStore = store;
+        } else {
+            throw std::runtime_error("Named WebKit profiles require macOS 14 or later.");
+        }
+    }
     // Preserve WebKit's existing playback policy unless the host disables autoplay.
     if (!_mediaAutoplayEnabled)
         _webviewConfiguration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
@@ -472,7 +488,7 @@ void Photino::Center()
 
 void Photino::ClearBrowserAutoFill()
 {
-    //TODO
+    // WKWebsiteDataStore cannot selectively remove autofill. Preserve the legacy no-op.
 }
 
 void Photino::Focus()
@@ -557,10 +573,9 @@ void Photino::GetFileSystemAccessEnabled(bool* enabled)
     *enabled = _fileSystemAccessEnabled;
 }
 
-//! Not supported on macOS. This is always false.
 void Photino::GetSmoothScrollingEnabled(bool* enabled)
 {
-    *enabled = false;
+    *enabled = _smoothScrollingEnabled;
 }
 
 void Photino::GetWebSecurityEnabled(bool* enabled)
@@ -1051,6 +1066,27 @@ void Photino::AttachWebView()
 
     WKUserContentController *userContentController = [[[WKUserContentController alloc] init] autorelease];
     [userContentController addUserScript:initScript];
+    if (!_smoothScrollingEnabled) {
+        // WKWebView exposes no native momentum switch. Limit the opt-out to CSS scrolling.
+        NSString* source = @"(() => {"
+            "const rule = ':root, * { scroll-behavior: auto !important; }';"
+            "if ('adoptedStyleSheets' in document && CSSStyleSheet.prototype.replaceSync) {"
+            "  const sheet = new CSSStyleSheet(); sheet.replaceSync(rule);"
+            "  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];"
+            "} else if (document.documentElement) {"
+            "  const style = document.createElement('style'); style.textContent = rule;"
+            "  (document.head || document.documentElement).appendChild(style);"
+            "}})();";
+        WKUserScript* scrolling;
+        if (@available(macOS 11.0, *)) {
+            scrolling = [[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                forMainFrameOnly:NO inContentWorld:WKContentWorld.defaultClientWorld];
+        } else {
+            scrolling = [[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
+        }
+        [userContentController addUserScript:scrolling];
+        [scrolling release];
+    }
     _webviewConfiguration.userContentController = userContentController;
 
     _webview = [
