@@ -1,6 +1,8 @@
 # Changelog
 
-## 5.0.0-alpha.3
+## 5.0.0-alpha.4
+
+*Unreleased*
 
 - Added opt-in persistent WebKit profiles using separate Linux data and cache directories and macOS 14+ named website data stores. The original constructor and default stores remain available.
 - Disabling smooth scrolling on macOS now applies a CSS scroll behavior override without changing system preferences or native trackpad momentum.
@@ -23,9 +25,8 @@
 - A window with only one startup dimension specified keeps the platform default for the other dimension. Photino.Test now has independent width and height controls.
 - The Photino.Test Icon button switches between the Photino logo and a green checkmark and previews the current window icon.
 - Photino.Test displays the context menu and DevTools states after toggling them. Windows Any CPU builds copy the matching native libraries.
-- Windows now applies context menu and DevTools settings before navigation and reloads on runtime changes. macOS honors the context menu setting.
 
-## 4.1.0
+<a id="410"></a>
 
 - Photino.Test now opens with a Sample menu. Use Menu Tests to change commands at runtime and Restore Default Menu on the page to reset it.
 - Added main-window menu support for `PhotinoMenu` with nested JSON commands, separators, disabled items and runtime updates (#42, #44).
@@ -42,3 +43,7 @@
 - On Linux, maximized, minimized, and topmost queries now return false when no native window is available (#175).
 - Restored Country field autofill in the Windows test app by serving the local page through a virtual HTTPS origin.
 - Fixed the Windows test app’s Child Window button so the child stays open when the parent uses a custom user agent.
+
+## 5.0.0-alpha.3
+
+- Windows now applies context menu and DevTools settings before navigation and reloads on runtime changes. macOS honors the context menu setting.
