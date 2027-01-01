@@ -109,6 +109,17 @@ extern "C" int Photino_SetMenu_mac(const char* definition, PhotinoMenuAction cal
 @end
 
 @implementation PhotinoWebView
+- (BOOL)performKeyEquivalent:(NSEvent *)event
+{
+    if (!self.allowsMagnification && event.type == NSEventTypeKeyDown &&
+        (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == NSEventModifierFlagCommand)
+    {
+        NSString *key = event.charactersIgnoringModifiers;
+        if (key.length == 1 && [@"+=-0" containsString:key]) return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event
 {
     [super willOpenMenu:menu withEvent:event];
@@ -233,8 +244,9 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
 
     _ignoreCertificateErrorsEnabled = initParams->IgnoreCertificateErrorsEnabled;
 	_contextMenuEnabled = initParams->ContextMenuEnabled;
-	_zoomEnabled = true; // initParams->ZoomEnabled;
-	// _zoom = initParams->Zoom;
+    _zoomEnabled = initParams->ZoomEnabled;
+    _mediaAutoplayEnabled = initParams->MediaAutoplayEnabled;
+    _notificationsEnabled = initParams->NotificationsEnabled;
 	_devToolsEnabled = initParams->DevToolsEnabled;
     _fileSystemAccessEnabled = initParams->FileSystemAccessEnabled;
     _webSecurityEnabled = initParams->WebSecurityEnabled;
@@ -348,6 +360,9 @@ void Photino::InitializeMac(PhotinoInitParams* initParams)
   
     // Create WebView Configuration
     _webviewConfiguration = [[WKWebViewConfiguration alloc] init];
+    // Preserve WebKit's existing playback policy unless the host disables autoplay.
+    if (!_mediaAutoplayEnabled)
+        _webviewConfiguration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
 
     // Add Custom URL Schemes to WebView Configuration
     for (auto & scheme : _customSchemeNames)
@@ -532,10 +547,9 @@ AutoString Photino::GetUserAgent()
     return _userAgent.empty() ? nullptr : _userAgent.data();
 }
 
-//! Always enabled on macOS. This is always true.
 void Photino::GetMediaAutoplayEnabled(bool* enabled)
 {
-    *enabled = true;
+    *enabled = _mediaAutoplayEnabled;
 }
 
 //! Not supported on macOS. This is always false.
@@ -753,7 +767,8 @@ void Photino::SetContextMenuEnabled(bool enabled)
 
 void Photino::SetZoomEnabled(bool enabled)
 {
-    //! Not implemented (supported?) on macOS
+    _zoomEnabled = enabled;
+    [_webview setAllowsMagnification:enabled];
 }
 
 void Photino::SetIconFile(AutoString filename)
@@ -902,6 +917,7 @@ void EnsureInvoke(dispatch_block_t block)
 
 void Photino::ShowNotification(AutoString title, AutoString body)
 {
+    if (!_notificationsEnabled) return;
     UNMutableNotificationContent *objNotificationContent = [[[UNMutableNotificationContent alloc] init] autorelease];
     objNotificationContent.title = [NSString stringWithUTF8String:title];
     objNotificationContent.body = [NSString stringWithUTF8String:body];
@@ -1002,6 +1018,7 @@ void Photino::AttachWebView()
         configuration: _webviewConfiguration];
     if (!_webview) throw std::runtime_error("Failed to create WKWebView.");
     SetContextMenuEnabled(_contextMenuEnabled);
+    SetZoomEnabled(_zoomEnabled);
 
     [_webview setAutoresizingMask: NSViewWidthSizable | NSViewHeightSizable];
     [_window.contentView addSubview: _webview];

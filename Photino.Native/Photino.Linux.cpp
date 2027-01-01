@@ -2,6 +2,7 @@
 #include "Photino.h"
 #include "Photino.Dialog.h"
 #include "Photino.Linux.Context.h"
+#include "Photino.Linux.Zoom.h"
 #include <algorithm>
 #include <mutex>
 #include <stdexcept>
@@ -122,7 +123,8 @@ Photino::Photino(PhotinoInitParams *initParams) : Photino()
 
 	_transparentEnabled = initParams->Transparent;
 	_contextMenuEnabled = initParams->ContextMenuEnabled;
-	_zoomEnabled = true; // initParams->ZoomEnabled;
+	_zoomEnabled = initParams->ZoomEnabled;
+	_notificationsEnabled = initParams->NotificationsEnabled;
 	_devToolsEnabled = initParams->DevToolsEnabled;
 	_grantBrowserPermissions = initParams->GrantBrowserPermissions;
 	_mediaAutoplayEnabled = initParams->MediaAutoplayEnabled;
@@ -162,10 +164,13 @@ Photino::Photino(PhotinoInitParams *initParams) : Photino()
 	_parent = initParams->ParentInstance;
 
 	_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-	if (!notificationUsers && !notify_is_initted())
-		ownsNotifications = notify_init(_windowTitle.empty() ? "Photino" : _windowTitle.c_str());
-	++notificationUsers;
-	_ownsNotificationRef = true;
+	if (_notificationsEnabled)
+	{
+		if (!notificationUsers && !notify_is_initted())
+			ownsNotifications = notify_init(_windowTitle.empty() ? "Photino" : _windowTitle.c_str());
+		++notificationUsers;
+		_ownsNotificationRef = true;
+	}
 	_dialog = new PhotinoDialog();
 
 	if (initParams->FullScreen)
@@ -274,6 +279,10 @@ Photino::Photino(PhotinoInitParams *initParams) : Photino()
 					 this);
 
 	// These must be called after the webview control is initialized.
+	g_signal_connect(_webview, "event", G_CALLBACK(+[](GtkWidget*, GdkEvent* event, gpointer data) -> gboolean {
+		return PhotinoBlocksZoom(event, static_cast<Photino*>(data)->_zoomEnabled);
+	}), this);
+
 	g_signal_connect(G_OBJECT(_webview), "context-menu",
 					 G_CALLBACK(on_webview_context_menu),
 					 this);
@@ -563,7 +572,7 @@ void Photino::SetContextMenuEnabled(bool enabled)
 
 void Photino::SetZoomEnabled(bool enabled)
 {
-    //! Not implemented (supported?) on Linux
+	_zoomEnabled = enabled;
 }
 
 void Photino::SetDevToolsEnabled(bool enabled)
@@ -688,7 +697,9 @@ void Photino::SetTransparentEnabled(bool enabled)
 
 void Photino::ShowNotification(AutoString title, AutoString message)
 {
+	if (!_notificationsEnabled || !notify_is_initted()) return;
 	NotifyNotification *notification = notify_notification_new(title, message, nullptr);
+	if (!notification) return;
 	notify_notification_set_icon_from_pixbuf(notification, gtk_window_get_icon(GTK_WINDOW(_window)));
 	notify_notification_show(notification, NULL);
 	g_object_unref(G_OBJECT(notification));

@@ -2,6 +2,9 @@
 
 ## 5.0.0-alpha.3
 
+- Linux and macOS honor user zoom settings at startup and at runtime. Programmatic zoom remains available.
+- macOS can require a user gesture for media playback. Linux and macOS honor disabled native notifications.
+
 - Linux windows that ignore certificate errors now use a separate WebKit context so other windows keep their certificate policy.
 - Windows reports WebView2 autofill clearing results through a new optional native entry point. The existing entry point remains available.
 

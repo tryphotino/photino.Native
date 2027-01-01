@@ -150,6 +150,9 @@ internal static class SmokeTest
             && bounds[3] - bounds[1] == (height * dpi + 48) / 96;
     }
 
+    [DllImport("libnotify.so.4", EntryPoint = "notify_is_initted")]
+    private static extern int IsNotifyInitialized();
+
     public static void Run()
     {
         const string message = "Photino round trip ✓";
@@ -161,8 +164,11 @@ internal static class SmokeTest
             <iframe src="//other.test/frame.html"></iframe>
             """;
 
+        var checkNotifications = OperatingSystem.IsLinux() && IsNotifyInitialized() == 0;
         var window = new PhotinoWindow()
             .SetTemporaryFilesPath(SmokeProfile)
+            .SetZoomEnabled(false)
+            .SetMediaAutoplayEnabled(OperatingSystem.IsWindows())
             .SetLogVerbosity(0)
             .SetNotificationsEnabled(false)
             .SetMinSize(320, 200).SetMinWidth(360)
@@ -174,11 +180,11 @@ internal static class SmokeTest
         var sizingVerified = !OperatingSystem.IsWindows();
         if (OperatingSystem.IsWindows())
         {
-            window.SetHeight(360).SetWidth(520).SetZoomEnabled(false);
+            window.SetHeight(360).SetWidth(520);
             window.RegisterSizeChangedHandler((_, size) => lastSize = size);
         }
 
-        var title = "Photino ✓";
+        var title = "Photino window title longer than thirty-one characters ✓ — 日本語";
         window.SetTitle(title);
         const string scheme = "photino-test";
         window.WindowCreating += (_, _) =>
@@ -270,6 +276,22 @@ internal static class SmokeTest
 
         window.WindowCreated += (_, _) =>
         {
+            if (window.NotificationsEnabled || (checkNotifications && IsNotifyInitialized() != 0))
+                throw new InvalidOperationException("Disabled notifications initialized the notification service.");
+            window.SendNotification("Disabled", "This notification must not be displayed.");
+            if (!OperatingSystem.IsWindows())
+            {
+                if (window.MediaAutoplayEnabled || window.ZoomEnabled)
+                    throw new InvalidOperationException("Disabled autoplay or zoom was ignored at startup.");
+                window.SetZoom(125);
+                if (window.Zoom != 125) throw new InvalidOperationException("Disabled user zoom blocked programmatic zoom.");
+                window.SetZoomEnabled(true);
+                if (!window.ZoomEnabled) throw new InvalidOperationException("User zoom could not be enabled.");
+                window.SetZoomEnabled(false);
+                if (window.ZoomEnabled || window.Zoom != 125) throw new InvalidOperationException("Zoom changed while disabling user input.");
+                window.SetZoom(100);
+            }
+
             static Stream Missing(object sender, string name, string url, out string type)
             {
                 type = null;
