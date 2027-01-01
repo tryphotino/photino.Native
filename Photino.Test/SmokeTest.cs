@@ -605,6 +605,7 @@ internal static class SmokeTest
         VerifyWebObjects(scheme);
         VerifyBrowserProfiles(scheme);
         VerifyStartupFailure();
+        if (OperatingSystem.IsLinux()) VerifyLinuxSoftwareRendering();
         VerifyChildLifetime();
         if (OperatingSystem.IsWindows())
         {
@@ -620,6 +621,27 @@ internal static class SmokeTest
             finally { new PhotinoWindow().Win32SetWebView2Path(string.Empty); }
         }
         Console.WriteLine("Photino desktop smoke test passed.");
+    }
+
+    private static void VerifyLinuxSoftwareRendering()
+    {
+        var window = new PhotinoWindow().SetNotificationsEnabled(false)
+            .SetBrowserControlInitParameters("""{"hardware-acceleration-policy":"never"}""");
+        window.RegisterCustomSchemeHandler("app", (object _, string _, string _, out string type) =>
+        {
+            type = "text/html";
+            return new MemoryStream("<script>window.onload=()=>window.external.sendMessage('loaded')</script>"u8.ToArray());
+        });
+
+        var loaded = false;
+        window.WebMessageReceived += (_, message) =>
+        {
+            loaded = message == "loaded";
+            window.Close();
+        };
+
+        window.Load(new Uri("app://localhost/")).WaitForClose();
+        if (!loaded) throw new InvalidOperationException("WebKit did not load the custom scheme with software rendering requested.");
     }
 
     private static void VerifyStartupFailure()

@@ -229,8 +229,10 @@ Photino::Photino(PhotinoInitParams* initParams, const char* profileKey) : Photin
 	if (initParams->Topmost)
 		Photino::SetTopmost(true);
 
-	g_signal_connect(_window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+	g_object_set_data(G_OBJECT(_window), "photino-window", this);
+	g_signal_connect(_window, "destroy", G_CALLBACK(+[](GtkWidget* widget, gpointer data) {
 		auto self = static_cast<Photino*>(data);
+		g_object_set_data(G_OBJECT(widget), "photino-window", nullptr);
 		self->dispatch.Close();
 		if (self->_webview) {
 			auto manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(self->_webview));
@@ -749,7 +751,9 @@ void Photino::ShowNotification(AutoString title, AutoString message)
 
 void Photino::WaitForExit()
 {
-	if (!_window) return;
+	// A callback can reenter this function. Only the original loop owns
+	// the window's quit target and its reference.
+	if (!_window || _mainLoop) return;
 	_mainLoop = g_main_loop_new(nullptr, FALSE);
 	g_main_loop_run(_mainLoop);
 	g_main_loop_unref(_mainLoop);
@@ -1033,8 +1037,10 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 		auto name = entry.key();
 		if (name.rfind("set_", 0) == 0) name.erase(0, 4);
 		std::replace(name.begin(), name.end(), '_', '-');
+		if (name.empty() || name.find('\0') != std::string::npos)
+			throw std::invalid_argument("Invalid WebKit setting name.");
 		auto spec = g_object_class_find_property(G_OBJECT_GET_CLASS(settings), name.c_str());
-		if (name.find('\0') != std::string::npos || !spec || !(spec->flags & G_PARAM_WRITABLE) || (spec->flags & G_PARAM_CONSTRUCT_ONLY))
+		if (!spec || !(spec->flags & G_PARAM_WRITABLE) || (spec->flags & G_PARAM_CONSTRUCT_ONLY))
 			throw std::invalid_argument("Unknown or read-only WebKit setting: " + name);
 
 		const auto& value = entry.value();
@@ -1045,6 +1051,9 @@ void Photino::set_webkit_customsettings(WebKitSettings* settings)
 		} property;
 		auto dest = g_value_init(&property.data, type);
 		auto invalid = [&] { return std::invalid_argument("Invalid WebKit setting value: " + name); };
+		// GObject consumes null-terminated strings, including enum names.
+		if (value.is_string() && value.get_ref<const std::string&>().find('\0') != std::string::npos)
+			throw invalid();
 		if (type == G_TYPE_BOOLEAN && value.is_boolean())
 			g_value_set_boolean(dest, value.get<bool>());
 		else if (type == G_TYPE_STRING && value.is_string())
@@ -1077,21 +1086,21 @@ gboolean on_configure_event(GtkWidget *widget, GdkEvent *event, gpointer self)
 {
 	if (event->type == GDK_CONFIGURE)
 	{
-		Photino *instance = ((Photino *)self);
+		auto instance = static_cast<Photino*>(self);
+		const auto& bounds = event->configure;
+		const bool moved = instance->_lastLeft != bounds.x || instance->_lastTop != bounds.y;
+		const bool resized = instance->_lastWidth != bounds.width || instance->_lastHeight != bounds.height;
 
-		if (instance->_lastLeft != event->configure.x || instance->_lastTop != event->configure.y)
-		{
-			instance->InvokeMove(event->configure.x, event->configure.y);
-			instance->_lastLeft = event->configure.x;
-			instance->_lastTop = event->configure.y;
-		}
-
-		if (instance->_lastHeight != event->configure.height || instance->_lastWidth != event->configure.width)
-		{
-			instance->InvokeResize(event->configure.width, event->configure.height);
-			instance->_lastWidth = event->configure.width;
-			instance->_lastHeight = event->configure.height;
-		}
+		// Either callback may run a nested GTK loop. Record the entire event
+		// before dispatch so replaying it cannot recurse or overwrite newer bounds.
+		instance->_lastLeft = bounds.x;
+		instance->_lastTop = bounds.y;
+		instance->_lastWidth = bounds.width;
+		instance->_lastHeight = bounds.height;
+		if (moved) instance->InvokeMove(bounds.x, bounds.y);
+		if (resized && g_object_get_data(G_OBJECT(widget), "photino-window") == self &&
+			instance->_lastWidth == bounds.width && instance->_lastHeight == bounds.height)
+			instance->InvokeResize(bounds.width, bounds.height);
 	}
 	return FALSE;
 }
